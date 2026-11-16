@@ -523,3 +523,98 @@ would break it; that is the documented scaling limit of this design.
   waits for in-flight postings and every later posting sees the new watermark (ADR-0011). Open pending
   entries do not block a close: they are reservations, not book entries, and their commit must be dated in
   an open period.
+
+## 9. Correctness
+
+Invariants 1 to 9 are the project's founding list. Where this design changes how one is stated or enforced,
+the "Note" column says so; the wording stays the owner's to settle. Invariants 10 to 13 are **proposed
+additions** that fall out of this design.
+
+Each invariant is enforced in up to three layers: the domain code refuses to build the bad state, the
+database refuses to store it, and a test or the `verify` command would detect it if both failed.
+
+| # | Invariant | Domain code | Database | Detected by | Note |
+|---|-----------|-------------|----------|-------------|------|
+| 1 | For every posted entry, per asset: Σ debits = Σ credits > 0 | `Entry` cannot be constructed unbalanced | Deferred constraint trigger on `entries` sums the entry's lines per asset at commit | Property test; `verify` | Also applied to pending entries, so a commit can never be unbalanced |
+| 2 | Per ledger, per asset: Σ `debits_posted` = Σ `credits_posted` over all accounts | Follows from 1 and 3 | None directly | `verify`; after every benchmark run | Stated per asset: summing paise and share units together is meaningless |
+| 3 | Account totals equal the sum of the account's lines (posted book for posted totals; open pending entries for pending totals) | Totals move only in the transaction that writes the lines | Same transaction; relative `UPDATE` | `verify` drift query; property test model | |
+| 4 | Limit flags hold at all times, counting pending on the limited side | Checked against locked rows before writing | `CHECK` constraints on `account_balances` | Concurrency test on one hot limited account | The `CHECK` makes this hold even under a strategy with a wrong lock |
+| 5 | A pending entry is committed or voided at most once, never both | Checked under lock | Unique index on `resolves_entry_id` | Racing commit/void test | "Exactly once" is not enforceable without expiry; open pending entries are legal |
+| 6 | Same idempotency key never yields two entries; a replay of a succeeded request returns the original response | Request hash comparison | Primary key `(tenant_id, key)`, written in the mutation's transaction | Concurrent same-key test; fault test of §8.3 | A *failed* first attempt stores nothing, so a later retry may succeed. This narrows "same key, same response" to succeeded requests (ADR-0003) |
+| 7 | No entry's effective date is on or before the close watermark that was in force when it committed | Checked under the ledger lock | Shared/exclusive ledger lock orders posting against close | Racing post/close test; `verify` compares each entry's `created_at` with the close log | |
+| 8 | Entries are never mutated | No update path exists in the code | No `UPDATE`/`DELETE` grant; `content_hash` | `verify` recomputes every hash; privilege test | |
+| 9 | Recon: a statement line is in at most one match; matched amounts agree exactly | Matcher | Unique constraints on `matches` | Property test over random statements | Zero tolerance in v1 |
+| 10 | *(proposed)* A tenant can never read, change or reference another tenant's rows | Tenant from principal only | RLS with `FORCE`, composite foreign keys | Cross-tenant attack suite | |
+| 11 | *(proposed)* Posted totals never decrease and no total is negative | Checked arithmetic, no wraparound | `CHECK (>= 0)`; bigint overflow raises an error | Property test | Lets a consumer treat `version` and totals as monotonic |
+| 12 | *(proposed)* Every committed entry has exactly one outbox row, and every outbox row belongs to a committed entry or close | Same transaction | Same transaction | `verify` anti-join | |
+| 13 | *(proposed)* An asset's scale never changes | No update path | No `UPDATE` grant on `assets` | Privilege test | |
+
+`bahi verify` runs one query per invariant and prints the violating rows. It runs in CI after the
+concurrency and fault tests and after every benchmark run; a benchmark result without a clean `verify` is
+not a result.
+
+## 10. Failure modes
+
+| Failure | Detection | Impact | Mitigation |
+|---------|-----------|--------|------------|
+| Process killed mid-transaction | Connection reset; Postgres rolls back | None on data | Client retries with the same key (§8.3) |
+| Response lost after commit | Client timeout | Client does not know the outcome | Retry replays the stored response |
+| Deadlock between two postings | Postgres error 40P01 | One transaction aborted | Ordered locking prevents it; if it happens, retry inside the service and count it (it means the ordering has a hole) |
+| Serialization failure / version conflict | 40001 or zero rows updated | Retry cost | Bounded retries with jitter, then `503 retry-exhausted` |
+| Lock wait on a hot account | `lock_timeout`; p99 latency | Latency, then timeouts | `lock_timeout` set per transaction; surface as 503, never hang |
+| Pool exhaustion | Acquire timeout metric | Requests queue | Bounded pool, acquire timeout, 503 |
+| Tenant context not set on a connection | Policy evaluates to no rows or an error | Request fails closed | Tenant set with a transaction-local setting inside the one helper that opens transactions; a test asserts a bare connection sees nothing |
+| Unbalanced entry reaches the database (domain bug) | Deferred trigger raises at commit | Request fails, nothing stored | Fix the bug; the trigger is the reason it is not an incident |
+| Balance drift | `verify` invariant 3 | Wrong balances | Should be impossible; if seen, stop writes to the ledger and rebuild totals from lines (the journal is the truth) |
+| Broker down | Outbox lag SLI | Events delayed; ledger unaffected | Relay retries with backoff; outbox grows; alert on age of oldest unpublished row |
+| Duplicate event | Consumer sees a known `id` | None if consumers dedupe | Contract states at-least-once |
+| Poison outbox row (publish always fails) | Same row at the head for N attempts | Blocks every later event | Stop and alert. Skipping would break ordering; a dead-letter path is future work |
+| Idempotency keys purged, client retries very late | Key not found | Possible duplicate | Unique `external_ref` rejects it for producers that send one |
+| Same statement uploaded twice | Unique `(bank_account_id, file_sha256)` | None | Second upload returns the first import |
+| Period closed while a posting is in flight | Ledger lock | Close waits | By design (§8.5) |
+| Clock skew between app instances | n/a | Entry ids not strictly time-ordered across instances | Nothing depends on id order for correctness (ADR-0009) |
+| Disk full / Postgres down | Health check | Full outage | Out of scope for MVP beyond failing cleanly |
+
+## 11. Security and threat model
+
+**Assets to protect:** integrity of the journal and balances; isolation between tenants; the audit trail.
+Data is synthetic, so confidentiality matters as a *property to demonstrate*, not because the data is real.
+
+**Actors:** a tenant's API client; a different tenant's API client; the relay; the operator running
+migrations; an attacker with a stolen API credential; a bug in Bahi itself.
+
+### Database roles
+
+| Role | Used by | Privileges | RLS |
+|------|---------|------------|-----|
+| `bahi_owner` | Migrations only | Owns all objects | Tables use `FORCE ROW LEVEL SECURITY`, so even the owner is filtered |
+| `bahi_app` | `bahi serve` | `SELECT, INSERT` on ledger tables; `UPDATE` on `account_balances` only; `INSERT` on `outbox`; full DML on recon tables and `idempotency_keys` (no `DELETE`) | Subject to RLS |
+| `bahi_relay` | `bahi relay` | `SELECT, UPDATE (published_at), DELETE` on `outbox`; nothing else | `outbox` has no RLS |
+| `bahi_maint` | Purge job | `DELETE` on `idempotency_keys` | Bypasses RLS on that table only |
+| `bahi_verify` | `bahi verify` | `SELECT` everywhere | `BYPASSRLS`; read-only |
+
+The policy on every tenant table is `tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid`.
+With the setting absent or empty the comparison is null and no row is visible. The setting is applied with
+`set_config(..., true)` (transaction-local) so a pooled connection cannot carry one request's tenant into
+the next.
+
+### Top threats
+
+| # | Threat (STRIDE) | Mitigation | Verified by |
+|---|-----------------|------------|-------------|
+| T1 | Tenant A reads or posts to tenant B's accounts by guessing ids (information disclosure, tampering) | RLS on every table; composite foreign keys; `404` for foreign ids; every unique constraint includes the tenant or ledger so a conflict cannot reveal another tenant's data | Cross-tenant attack suite against real Postgres |
+| T2 | A stolen or buggy application credential rewrites history (tampering, repudiation) | No `UPDATE`/`DELETE` on journal tables for `bahi_app`; content hash; `created_by` on every entry | Privilege tests run as `bahi_app` |
+| T3 | Replay or duplicate submission moves money twice (tampering) | Idempotency keys; unique external reference | §8.2, §8.3 tests |
+| T4 | Client supplies the tenant (spoofing, elevation) | Tenant only from the authenticated principal | API test: tenant fields in the body are rejected as unknown fields |
+| T5 | SQL injection through account codes, narration, statement files | sqlc with bound parameters only; no dynamic SQL; statement parser treats every cell as data | Lint rule; fuzz the CSV importer |
+| T6 | Resource exhaustion with huge entries or statement files (denial of service) | Caps: lines per entry, batch size, body size, file size; `statement_timeout` and `lock_timeout` | Limit tests |
+| T7 | Leaking identifiers or narration into logs and traces | Structured logging with an allow-list of fields; narration and external ids never logged | Log test on the request path |
+
+**Authentication in MVP** is an open question (Q5). The proposal is a small `Authenticator` interface that
+yields `{tenant_id, subject, scopes}`, implemented first with hashed static API keys and later with OIDC
+JWT validation, so the ledger is not blocked on running an identity provider. Scopes needed in MVP:
+`ledger:read`, `ledger:write`, `ledger:system` (may post to `SYSTEM_ONLY` accounts), `ledger:close`,
+`recon:write`.
+
+**Secrets:** database URLs and API key pepper from the environment; `.env` is ignored by git;
+`.env.example` documents the names.
