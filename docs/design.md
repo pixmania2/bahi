@@ -318,3 +318,208 @@ the statement. Reconciliation tables are workflow state, not ledger records, so 
 them. Two deliberate differences from the earlier schema sketch in the project playbook: matches are rows
 with unique constraints instead of id arrays (an array cannot enforce "a statement line is in at most one
 match"), and break age is computed at query time (a generated column cannot depend on the current date).
+
+## 7. APIs and contracts
+
+The OpenAPI document and the event schemas are the contract; this section fixes the semantics they must
+express. Paths are under `/v1`.
+
+| Method | Path | Purpose | Idempotency-Key |
+|--------|------|---------|-----------------|
+| POST | `/ledgers` | Create a ledger, optionally from a template | required |
+| POST | `/assets` | Register an asset for the tenant | required |
+| POST | `/accounts` | Create accounts (batch, all or nothing) | required |
+| POST | `/entries` | Post an entry (`mode: post`) or create a pending one (`mode: pending`) | required |
+| POST | `/entries/{id}/commit` | Commit a pending entry (body: `effective_date`) | required |
+| POST | `/entries/{id}/void` | Void a pending entry | required |
+| POST | `/entries/{id}/reverse` | Reverse a posted entry (body: `effective_date`, `description`) | required |
+| GET | `/entries/{id}` | Entry with lines, derived status, links | n/a |
+| GET | `/accounts/{id}/balance?as_of=` | Posted, pending, available | n/a |
+| GET | `/accounts/{id}/statement?from=&to=&cursor=` | Posted lines with running balance | n/a |
+| POST | `/ledgers/{id}/close` | Move the close watermark to `closed_through` | required |
+| POST | `/recon/statements` | Upload a statement file | required |
+| POST | `/recon/statements/{id}/match` | Run the matcher | required |
+| GET | `/recon/breaks?status=open` | Breaks queue | n/a |
+| POST | `/recon/breaks/{id}/resolve` | Manual match or write-off to suspense | required |
+
+Conventions:
+
+- **Money on the wire**: `{"amount_minor": 1180000, "asset": "INR"}` inside balances; lines carry
+  `amount_minor` only, because the asset is the account's. Integers only; a JSON number with a fraction or
+  exponent is rejected, and so is anything above `int64`.
+- **Account addressing in lines**: by `account_id`, or by `account_code` within the entry's ledger (open
+  question Q6). Producers think in codes; ids are stable across renames.
+- **Tenant** comes from the authenticated principal, never from the body, path or a header set by the client.
+- **Pagination**: opaque cursor, keyset on `(effective_date, entry_id, line_no)`. The statement cursor also
+  carries the running balance so that a page does not recompute from the start.
+- **Versioning**: `/v1` in the path. Additive changes only within a version (rules to be listed with the
+  contract).
+
+### 7.1 Idempotency (ADR-0003)
+
+Every mutating request carries `Idempotency-Key`. The key is scoped to the tenant. The key row is written
+**in the same transaction** as the mutation, so there is no visible "in progress" state and nothing to
+recover after a crash:
+
+| Situation | Result |
+|-----------|--------|
+| First request, succeeds | Mutation and key row commit together. Response stored |
+| Retry, same key, same request | Stored response returned with `Idempotent-Replayed: true`. No new entry |
+| Same key, different request | `409 idempotency-key-reused` |
+| Two requests with the same key at the same instant | The second blocks on the key's unique index until the first finishes, then behaves as a retry |
+| First request failed (4xx, 5xx, crash before commit) | Nothing was stored. A retry is evaluated afresh |
+| Different key, same `external_ref` | `409 duplicate-external-ref`, pointing at the existing entry |
+
+"Same request" means equal SHA-256 over method, path and the canonical re-serialisation of the *validated*
+request, not the raw bytes, so a client that re-encodes its JSON with a different key order still replays.
+The stored response is the body as it was at creation; it does not track later state (a replayed create of
+a pending entry still says pending after the entry was committed). Keys are kept for at least 24 hours
+(proposed: 7 days) and purged by a maintenance job; the unique external reference is the second line of
+defence after purge.
+
+### 7.2 Time
+
+- `effective_date` is a calendar `date` in the Asia/Kolkata business calendar. It is **required on every
+  entry and supplied by the caller**. Bahi does not default it and does not derive it from a timestamp.
+  (`Asia/Kolkata` is the canonical IANA name; `Asia/Calcutta` is an alias for the same zone.)
+- `created_at` and every other timestamp is `timestamptz` in UTC, taken from the database clock.
+- The two are unrelated by design. When the caller runs on a simulated clock, an entry created now may be
+  dated weeks away in either direction. The only date rule Bahi enforces is: `effective_date` must be later
+  than the ledger's close watermark (open question Q9 on a future-date guard).
+- The one place Bahi converts an instant to a business date is the default "today" shown by tooling and the
+  demo. That conversion uses a named location loaded with embedded tzdata, never a fixed `+05:30` offset.
+
+### 7.3 Errors
+
+RFC 9457 `application/problem+json`. `type` is a stable identifier per problem (URI scheme: open question
+Q8), `title` is fixed per type, `detail` is human-readable and may change, extension members carry the
+machine-readable specifics. Rule for status codes: **422** when the request can never succeed as written;
+**409** when it conflicts with current state and might succeed later or with a different key.
+
+| Type (slug) | Status | When | Extension members |
+|-------------|--------|------|-------------------|
+| `validation-failed` | 400 | Malformed JSON, missing field, wrong type, non-integer amount | `errors[]` (pointer, reason) |
+| `idempotency-key-missing` | 400 | Mutation without the header | |
+| `unauthenticated` | 401 | No or invalid credentials | |
+| `forbidden` | 403 | Principal lacks the scope (e.g. `SYSTEM_ONLY` account) | |
+| `not-found` | 404 | Unknown id, **or an id that belongs to another tenant** | |
+| `unbalanced-entry` | 422 | Debits and credits differ for an asset | `asset`, `debits_minor`, `credits_minor` |
+| `invalid-entry` | 422 | Fewer than two lines, zero amount, too many lines, accounts in different ledgers | |
+| `unknown-account` | 422 | Line refers to an account that does not exist in the ledger | `line_no` |
+| `not-pending` | 422 | Commit or void of an entry that is not of kind `pending` | |
+| `not-reversible` | 422 | Reverse of a pending, void or reversal entry | |
+| `idempotency-key-reused` | 409 | Same key, different request | |
+| `duplicate-external-ref` | 409 | External reference already used in this ledger | `entry_id` |
+| `limit-exceeded` | 409 | A limit flag would be violated | `account_id`, `line_no` |
+| `account-closed` | 409 | Line touches a closed account | `account_id` |
+| `period-closed` | 409 | `effective_date` is on or before the watermark | `closed_through` |
+| `already-resolved` | 409 | Pending entry was already committed or voided | `resolved_by` |
+| `already-reversed` | 409 | Entry already has a reversal | `reversed_by` |
+| `retry-exhausted` | 503 | Optimistic or serializable strategy gave up; safe to retry with the same key | `Retry-After` header |
+| `internal` | 500 | Anything else. No internals in the body; trace id in `instance` | |
+
+### 7.4 Events (ADR-0004)
+
+CloudEvents 1.0 JSON, one topic `ledger.entries.v1`, partition key = `ledger_id`.
+
+| Type | Emitted when | Data (summary) |
+|------|--------------|----------------|
+| `ledger.entry.posted.v1` | A `post` or `commit` entry commits | entry header, lines (account id and code, asset, direction, amount), `reverses_entry_id`, `resolves_entry_id`, per-account balance `version` after the entry |
+| `ledger.entry.pending.v1` | A `pending` entry commits | same shape, pending lines |
+| `ledger.entry.voided.v1` | A `void` entry commits | entry header, `resolves_entry_id`, per-account `version` |
+| `ledger.period.closed.v1` | The watermark moves | `ledger_id`, `closed_through` |
+
+Delivery is at-least-once; consumers dedupe on the event `id`. **Ordering guarantee:** events that touch the
+same account are published in the order their transactions committed. Events for unrelated accounts may
+interleave in any order. The per-account `version` lets a consumer detect a gap or a reordering without
+calling back. Why this holds, and when it stops holding, is in §8.4.
+
+## 8. Key flows
+
+### 8.1 Post an entry (default strategy)
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as API
+    participant S as Store (one transaction, READ COMMITTED)
+    participant D as PostgreSQL
+    C->>A: POST /v1/entries + Idempotency-Key
+    A->>A: authenticate, decode, build Entry (balance per asset, hash)
+    A->>S: Post(tenant, entry, key, request hash)
+    S->>D: BEGIN, set app.tenant_id (transaction-local)
+    S->>D: INSERT idempotency key ON CONFLICT DO NOTHING
+    S->>D: shared lock on the ledger, read close watermark
+    S->>D: SELECT account_balances FOR UPDATE, ordered by account id
+    S->>S: check closed, asset, limits against locked rows
+    S->>D: INSERT entry + lines, UPDATE balances (version + 1)
+    S->>D: INSERT outbox row (last write)
+    S->>D: UPDATE idempotency key with response
+    S->>D: COMMIT (deferred balance trigger fires here)
+    S-->>A: entry
+    A-->>C: 201 + entry
+```
+
+Order matters in three places. The idempotency insert comes first so that a duplicate waits before doing
+any work. Balance rows are locked in ascending account id so that two entries sharing accounts cannot
+deadlock. The outbox insert comes after the balance rows are locked (§8.4).
+
+### 8.2 Duplicate and concurrent duplicate
+
+```mermaid
+sequenceDiagram
+    participant C1 as Client (attempt 1)
+    participant C2 as Client (retry, same key)
+    participant D as PostgreSQL
+    C1->>D: INSERT key K (uncommitted)
+    C2->>D: INSERT key K ON CONFLICT DO NOTHING
+    Note over C2,D: blocks on the unique index until attempt 1 ends
+    alt attempt 1 commits
+        D-->>C2: 0 rows inserted
+        C2->>D: SELECT key K: hash equal? replay stored response : 409
+    else attempt 1 rolls back or its connection dies
+        D-->>C2: 1 row inserted
+        Note over C2: proceeds as the first request
+    end
+```
+
+### 8.3 Failure in the middle
+
+| Crash or fault point | State afterwards | What the client does | Outcome |
+|----------------------|------------------|----------------------|---------|
+| Before `COMMIT` reaches the server (process killed, connection cut) | Transaction rolled back; no key, no entry, no outbox row | Retries with the same key | Executes once |
+| After `COMMIT` succeeded, before the response reached the client | Entry, key and outbox row all committed | Retries with the same key | Replay of the stored response |
+| `COMMIT` outcome unknown to the service (timeout on the commit itself) | Either of the two above | Service returns 5xx; client retries with the same key | One of the two above; never two entries |
+| Relay dies after publishing, before marking `published_at` | Row still unpublished | Relay republishes on restart | Duplicate event with the same `id`; consumers dedupe |
+| Relay marks published but the broker lost the message | Cannot happen if the relay marks only after the broker acknowledges with `acks=all` | | |
+
+### 8.4 Outbox relay and ordering
+
+The relay holds a session advisory lock so that only one instance is active. In a loop it reads a batch of
+rows `where published_at is null order by seq`, publishes them in that order with an idempotent producer,
+waits for acknowledgement, then sets `published_at`. It keeps no high-water mark: a sequence value is
+assigned at insert, not at commit, so "everything above the last `seq` I saw" can skip a row whose
+transaction commits late.
+
+Per-account order follows from the write path, not from the relay: a transaction inserts its outbox row
+only while it holds the row locks of every balance it touches. If two transactions share an account, the
+one that locked it first also drew its `seq` first and committed first. So when the relay sees the later
+row, the earlier one is already visible. This argument needs (a) the outbox insert to follow the balance
+writes in every strategy, and (b) a single active relay publishing in `seq` order. Parallel relay workers
+would break it; that is the documented scaling limit of this design.
+
+### 8.5 Two-phase, reversal, period close
+
+- **Commit / void.** Lock the pending entry's accounts in the same order as a posting, check that no entry
+  resolves it yet, then insert the `commit` or `void` entry and move the totals. Two racing resolutions
+  serialise on the balance locks; the loser finds the resolution and gets `already-resolved`. The unique index
+  on `resolves_entry_id` is the backstop if the check is ever wrong. Limits are not re-checked on commit:
+  the amount was already counted when it was reserved.
+- **Reverse.** Build a `post` entry with each line's direction flipped and `reverses_entry_id` set, then run
+  the normal posting path. The reversal carries its own effective date, which must be in an open period, and
+  it obeys limit flags like any other entry (open question Q4).
+- **Close.** Take the ledger lock exclusively, check `closed_through` is later than the current watermark,
+  insert a `period_closes` row and an outbox event. Postings take the same lock in shared mode, so a close
+  waits for in-flight postings and every later posting sees the new watermark (ADR-0011). Open pending
+  entries do not block a close: they are reservations, not book entries, and their commit must be dated in
+  an open period.
