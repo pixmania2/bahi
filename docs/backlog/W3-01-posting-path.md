@@ -1,0 +1,67 @@
+# W3-01 · Posting path: `POST /v1/entries` with idempotency and outbox
+
+| Milestone | Week | Depends on | Author | Suggested model | Owner hours |
+|-----------|------|------------|--------|-----------------|-------------|
+| M1 Ledger core | 3 | W2-03, W2-04, W2-05 | **Owner writes the store function.** AI drafts handler, sqlc queries, test scaffolding | Sonnet | 7 |
+
+## Context
+This is the headline path. One transaction at READ COMMITTED does everything (design §8.1; ADR-0001,
+ADR-0003, ADR-0004, all Proposed). The order of steps is part of the design:
+1. `set_config('app.tenant_id', ...)` (already done by `InTenantTx`).
+2. `INSERT INTO idempotency_keys ... ON CONFLICT DO NOTHING`. Zero rows inserted means the key exists:
+   read it; equal request hash → return the stored response with header `Idempotent-Replayed: true`;
+   different hash → `409 idempotency-key-reused`. A concurrent duplicate blocks here until the first finishes.
+3. Shared advisory lock on the ledger (`pg_advisory_xact_lock_shared`, two-integer form: a constant class
+   id and a hash of the ledger id), then read the close watermark (`max(closed_through)`).
+   `effective_date` on or before it → `409 period-closed`.
+4. Resolve accounts (by id, or by code within the ledger). Lock their `account_balances` rows with
+   `SELECT ... WHERE account_id = ANY($1) ORDER BY account_id FOR NO KEY UPDATE`.
+5. `ledger.NewEntry` and `ledger.Apply` against the locked rows.
+6. Insert the entry and its lines; update the balance rows (relative update, `version = version + 1`).
+7. Insert one `outbox` row. **This must come after step 4.**
+8. Store the response in the idempotency row. Commit.
+
+The request hash is SHA-256 over method, route pattern and a deterministic re-encoding of the validated
+request struct (not the raw bytes). The entry id is a UUIDv7 generated in the service (ADR-0009).
+
+## Scope
+- `internal/store`: `lockBalances(tx, accountIDs)`: the only function allowed to lock or update
+  `account_balances`; `PostEntry(ctx, principal, input, key, hash) (EntryResult, replayed bool, err)`.
+- Shared idempotency helper used by this and every later mutation (`begin`, `finish`).
+- `POST /v1/entries` with body `{ledger, effective_date, description, external_ref{system,id}?, mode, lines[]}`
+  where a line is `{account_id | account_code, direction: "debit"|"credit", amount_minor}`. Only
+  `mode: "post"` in this issue; `"pending"` returns `400` until W3-03.
+- `GET /v1/entries/{id}` returning header, lines, `status` (`posted` here), `reverses_entry_id`, `reversed_by`.
+- Outbox row: topic `ledger.entries.v1`, partition key = ledger id, type `ledger.entry.posted.v1`, a
+  CloudEvents 1.0 envelope with `data` = entry header, lines (account id, code, asset, direction, amount)
+  and each touched account's `version` after the entry; `traceparent` copied from the request.
+- UUIDv7 generation: propose library or local code in the pull request and wait for the owner's choice.
+- Map database errors: unique violation on external ref → `409 duplicate-external-ref` with `entry_id`;
+  check violation on a limit constraint → `409 limit-exceeded`; `lock_timeout` → `503 retry-exhausted`.
+
+## Out of scope
+Pending entries, reversal, close endpoint, relay, other concurrency strategies.
+
+## Acceptance tests
+Through the HTTP handler against Testcontainers:
+- Balanced two-line entry → `201`; balances moved; one outbox row; one idempotency row.
+- Same key and body again → same body, `Idempotent-Replayed: true`, still one entry and one outbox row.
+- Same key, body with keys in a different order → replay. Same key, different amount → `409`.
+- Different key, same `external_ref` → `409 duplicate-external-ref` carrying the first entry's id.
+- Unbalanced → `422 unbalanced-entry` with asset and both sums; nothing stored, **no idempotency row**.
+- Unknown account → `422`; account of another tenant → `422 unknown-account` (indistinguishable from unknown).
+- Limited account that would go negative → `409 limit-exceeded`; retry with the same key after funding → `201`.
+- 20 goroutines post with the **same** key → exactly one entry; all 20 responses have the same entry id.
+- 50 goroutines post distinct entries debiting one limited account funded for exactly 10 of them → exactly
+  10 succeed, 40 get `409`, final balance is zero, no deadlock errors.
+- Entry dated on the watermark → `409 period-closed` (insert a `period_closes` row directly in the test).
+
+## Files likely touched
+`internal/store/posting.go`, `internal/store/idempotency.go`, `internal/store/locks.go`,
+`internal/store/queries/journal.sql`, `internal/api/entries.go`, `internal/ids/uuidv7.go`.
+
+## Definition of done
+- All acceptance tests pass with `-race`, 20 consecutive runs of the two concurrency tests without a failure.
+- A source-grep test fails if any file other than `locks.go` mentions `account_balances` in an `UPDATE` or lock.
+- The owner wrote `PostEntry` and `lockBalances`; the pull request explains the step order and what breaks
+  if steps 4 and 7 are swapped.
