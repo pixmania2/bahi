@@ -315,7 +315,7 @@ breaks           (id, tenant_id, statement_line_id uuid null, entry_id uuid null
 Reconciliation matches a statement line to **one posted ledger line on the bank account**, not to a whole
 entry: an entry that pays a supplier has a creditor line and a bank line, and only the bank line appears on
 the statement. Reconciliation tables are workflow state, not ledger records, so the application may update
-them. Two deliberate differences from the earlier schema sketch in the project playbook: matches are rows
+them. Two deliberate modelling choices: matches are rows
 with unique constraints instead of id arrays (an array cannot enforce "a statement line is in at most one
 match"), and break age is computed at query time (a generated column cannot depend on the current date).
 
@@ -346,7 +346,8 @@ Conventions:
 
 - **Money on the wire**: `{"amount_minor": 1180000, "asset": "INR"}` inside balances; lines carry
   `amount_minor` only, because the asset is the account's. Integers only; a JSON number with a fraction or
-  exponent is rejected, and so is anything above `int64`.
+  exponent is rejected, and so is any amount above 2^53 − 1, the largest integer a JavaScript client can
+  hold exactly (ADR-0008, open question Q15).
 - **Account addressing in lines**: by `account_id`, or by `account_code` within the entry's ledger (open
   question Q6). Producers think in codes; ids are stable across renames.
 - **Tenant** comes from the authenticated principal, never from the body, path or a header set by the client.
@@ -450,7 +451,7 @@ sequenceDiagram
     S->>D: BEGIN, set app.tenant_id (transaction-local)
     S->>D: INSERT idempotency key ON CONFLICT DO NOTHING
     S->>D: shared lock on the ledger, read close watermark
-    S->>D: SELECT account_balances FOR UPDATE, ordered by account id
+    S->>D: SELECT account_balances FOR NO KEY UPDATE, ordered by account id
     S->>S: check closed, asset, limits against locked rows
     S->>D: INSERT entry + lines, UPDATE balances (version + 1)
     S->>D: INSERT outbox row (last write)
@@ -476,7 +477,7 @@ sequenceDiagram
     Note over C2,D: blocks on the unique index until attempt 1 ends
     alt attempt 1 commits
         D-->>C2: 0 rows inserted
-        C2->>D: SELECT key K: hash equal? replay stored response : 409
+        C2->>D: SELECT key K, then replay if the hash matches, else 409
     else attempt 1 rolls back or its connection dies
         D-->>C2: 1 row inserted
         Note over C2: proceeds as the first request
@@ -590,7 +591,7 @@ migrations; an attacker with a stolen API credential; a bug in Bahi itself.
 | `bahi_owner` | Migrations only | Owns all objects | Tables use `FORCE ROW LEVEL SECURITY`, so even the owner is filtered |
 | `bahi_app` | `bahi serve` | `SELECT, INSERT` on ledger tables; `UPDATE` on `account_balances` only; `INSERT` on `outbox`; full DML on recon tables and `idempotency_keys` (no `DELETE`) | Subject to RLS |
 | `bahi_relay` | `bahi relay` | `SELECT, UPDATE (published_at), DELETE` on `outbox`; nothing else | `outbox` has no RLS |
-| `bahi_maint` | Purge job | `DELETE` on `idempotency_keys` | Bypasses RLS on that table only |
+| `bahi_maint` | Purge job | `SELECT, DELETE` on `idempotency_keys`; nothing else | `BYPASSRLS`, which is safe only because the grant is one table |
 | `bahi_verify` | `bahi verify` | `SELECT` everywhere | `BYPASSRLS`; read-only |
 
 The policy on every tenant table is `tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid`.
@@ -644,7 +645,7 @@ No SLO targets in MVP; the SLIs are measured and shown on one dashboard.
 | Layer | What it proves | How | Runs |
 |-------|----------------|-----|------|
 | Unit | Money parsing and checked arithmetic; entry construction; flag rules; hash canonicalisation; matching rules | Table-driven `go test`; vectors listed in `docs/reference/from-accounting-product.md` §5 | Every push |
-| Property (pure) | Any generated entry either fails construction or balances per asset; reversal of a reversal restores totals in the model | `rapid` over the domain package, no database | Every push |
+| Property (pure) | Any generated entry either fails construction or balances per asset; an entry followed by its reversal leaves every account's net balance unchanged | `rapid` over the domain package, no database | Every push |
 | Property (stateful) | Invariants 1 to 8 and 11 to 12 after any sequence of create account, post, pending, commit, void, reverse, close, retry-with-same-key | `rapid` state machine against real Postgres with an in-memory reference model; after each step compare balances with the model, at the end run `verify` | Every push, small budget; nightly, large budget |
 | Integration | Each endpoint's success and every problem type in §7.3; pagination; as-of balances | Testcontainers Postgres, real HTTP handler | Every push |
 | Tenancy | Invariant 10: read, write, foreign key and unique-conflict attacks from tenant A against tenant B; bare connection sees nothing; privileges of each role | Testcontainers, connecting as the real roles | Every push |
@@ -682,8 +683,8 @@ Coverage target: 85% on `internal/money` and `internal/ledger`. No target on glu
 | W4 | Batch: 100 entries per request | **No.** Needs a batch endpoint that is not in the API (§16) |
 
 Matrix for MVP: {lock-first, optimistic, serializable} × {W1, W2} × {1, 16, 64 clients}, three runs each.
-That is 54 runs; at about two minutes each it fits in an evening. The full playbook matrix (four engines,
-four workloads, four concurrency levels) is 192 runs and is not an MVP deliverable.
+That is 54 runs; at about two minutes each it fits in an evening. The full planned matrix (four engines,
+four workloads, four concurrency levels, three runs each) is 192 runs and is not an MVP deliverable.
 
 ### Method
 
@@ -781,3 +782,4 @@ compared against.
 | Q12 | `SYSTEM_ONLY` in MVP? It needs scopes to mean anything | Keep the flag bit reserved; enforce it when authentication has scopes | Week 1 |
 | Q13 | Event partition key. An entry touches several accounts, so "key by account" cannot apply to entry events | Key by ledger, with the per-account ordering guarantee of §8.4 | Contracts |
 | Q14 | Cap on lines per entry and accounts per batch | 500 lines; 1,000 accounts | Contracts |
+| Q15 | Amounts on the wire: JSON number, JSON string, or number with a documented bound (ADR-0008) | Number, bounded at 2^53 − 1 | Contracts |
