@@ -24,7 +24,8 @@ threat T1 in design §11).
   4. A updates B's balance row by id → zero rows affected.
   5. A creates a ledger with the same name as B's → succeeds (unique is tenant-scoped; no leak).
   6. A connection with no tenant set selects from every tenant table → zero rows; an insert → rejected.
-  7. After `InTenantTx(A)` returns, the same physical connection (pool size 1) shows no tenant setting.
+  7. After `InTenantTx(A)` returns, on the same physical connection (pool size 1)
+     `current_setting('app.tenant_id', true)` is null or empty and tenant tables show zero rows.
   8. Catalog test: every table that has a `tenant_id` column has RLS enabled **and** forced, except an
      explicit allow-list (`outbox`, `api_keys`), read from `pg_class`.
 

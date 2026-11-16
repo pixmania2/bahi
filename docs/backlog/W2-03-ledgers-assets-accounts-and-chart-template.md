@@ -34,9 +34,9 @@ Updating or closing accounts; listing endpoints; `SYSTEM_ONLY` enforcement (open
 
 ## Acceptance tests
 - Create a ledger with the template → 19 accounts, each with a zeroed balance row.
-- Unknown template → `422 invalid-entry` is wrong here: use `400 validation-failed`.
+- Unknown template → `400 validation-failed` naming `template`.
 - Duplicate account code in the same ledger → `409`; same code in another ledger → ok.
-- Account with an asset the tenant has not registered → `422 unknown-account` is wrong here: use `400 validation-failed` naming `asset`.
+- Account with an asset the tenant has not registered → `400 validation-failed` naming `asset`.
 - Batch of 3 accounts where the second is invalid → none created.
 - 1,001 accounts → `400`.
 - Another tenant's ledger id in `ledger_id` → `404`.
