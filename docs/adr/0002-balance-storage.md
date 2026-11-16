@@ -23,7 +23,7 @@ consistent current balance cheaply forces the check to scan lines.
 | **B. Compute from lines on every read** | No derived state, so nothing can drift; no hot row to update | Limit check becomes an aggregate over the account's history inside the write transaction, and still needs a lock to be correct; read cost grows without bound | Works for small ledgers only |
 | **C. Narrow `account_balances` row, one per account, updated in the posting transaction** | O(1) reads and checks; small fixed-width row gives cheap, mostly heap-only updates; the only updatable ledger table, so privileges stay tight; natural place for `CHECK` constraints and a `version` | Derived state can drift if any path forgets to update it, so it needs a drift check; the hot row is still hot | To measure: W2; dead-tuple growth on the hot row |
 | **D. `balance_after` stored on each line** | Statement running balance is free; history of the balance is explicit | Needs the same lock as C to compute; back-dated entries make "after" ambiguous (after in posting order, not in date order); several lines per account per entry complicate it | Common in bank statement tables, where back-dating is not allowed |
-| **E. Asynchronous projection** (totals maintained by a consumer of the outbox) | Write path does not touch a balance row at all | No read-your-writes; limit flags cannot be enforced; contradicts goals G4 and G5 | Rejected by requirements |
+| **E. Asynchronous projection** (totals maintained by a consumer of the outbox) | Write path does not touch a balance row at all | No read-your-writes; limit flags cannot be enforced; contradicts goal G5 and invariant 4 | Rejected by requirements |
 
 Sub-decisions under C:
 

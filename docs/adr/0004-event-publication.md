@@ -23,7 +23,7 @@ Redpanda node; every extra moving part is operated by one person.
 | **B. Outbox with `LISTEN/NOTIFY` wake-up** | Same guarantees as A with near-zero idle latency | Notifications are lost while the relay is disconnected, so polling is still needed as the fallback; a dedicated connection | A later optimisation of A, not an alternative |
 | **C. Change data capture** (Debezium or a logical-replication client reading the outbox or the journal) | Events come from the WAL in commit order, which solves ordering properly; no polling; no publish code in the service | Kafka Connect and Debezium to run and upgrade; a replication slot that retains WAL and can fill the disk if the consumer stops; harder to test locally; payload shaping moves into connector configuration | The standard answer at scale; cost is operational |
 | **D. Publish after commit from the request path** (dual write) | No extra table | Loses events on a crash between commit and publish; no ordering; this is the bug the ADR exists to avoid | Rejected |
-| **E. Publish first, write the ledger from a consumer** (log as source of truth) | The log orders everything | The API can no longer answer synchronously with a committed entry; limit checks move to a consumer; a different product | Rejected by goals G4 and G5 |
+| **E. Publish first, write the ledger from a consumer** (log as source of truth) | The log orders everything | The API can no longer answer synchronously with a committed entry; limit checks move to a consumer; a different product | Rejected by goal G5 and invariant 4 |
 
 Sub-decisions under A:
 

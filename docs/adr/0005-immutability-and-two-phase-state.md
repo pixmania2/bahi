@@ -47,7 +47,7 @@ What it costs: derived status needs an index lookup on `resolves_entry_id`; two-
 simulated bank's reservation flows) write each line twice; the deferred trigger adds work to every commit.
 All three are measurable and the ADR should be revisited with numbers after the first benchmark.
 
-Related rules to settle alongside this decision (open questions Q4 and Q12 in the design doc):
+Related rules to settle alongside this decision (see also open question Q4 in the design doc):
 
 - An entry of kind `post` or `commit` can be reversed at most once; a reversal cannot itself be reversed.
 - Commit is for the full pending amount in MVP.
