@@ -15,7 +15,9 @@ watermark. Open pending entries do not block a close. There is no re-open.
 ## Scope
 - `POST /v1/ledgers/{id}/close` body `{closed_through: "YYYY-MM-DD"}` → `201` `{ledger_id, closed_through,
   closed_at, closed_by}`. Scope `ledger:close`. Idempotency helper.
-- Store function: exclusive advisory lock (same key derivation as postings: one shared helper), check
+- Store function: exclusive advisory lock (same key derivation as postings: one shared helper), then read
+  `closed_at` from `clock_timestamp()` (after the lock is held, so it is later than the `created_at` of every
+  posting that got in first), check
   `closed_through` > current watermark else `409 period-closed` with the current value, insert the
   `period_closes` row, insert outbox event `ledger.period.closed.v1`.
 - `GET /v1/ledgers/{id}` includes `closed_through` (null if never closed).

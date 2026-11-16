@@ -19,8 +19,10 @@ open question Q2); the checks below are the mechanical form.
 4. Limit flags hold on every balance row.
 5. No pending entry has more than one resolution; no `commit` line set differs from its pending entry's
    lines (account, direction, amount).
-6. No two entries share an idempotency key's `entry_id`; every `idempotency_keys.entry_id` exists.
-7. No entry has `effective_date` ≤ a `closed_through` whose `closed_at` is earlier than the entry's `created_at`.
+6. Every `idempotency_keys.entry_id` refers to an existing entry, and no `entry_id` appears under two keys.
+7. No entry has `effective_date` ≤ a `closed_through` whose `closed_at` is earlier than the entry's
+   `created_at`. This catches entries written after a close; it cannot catch every bad interleaving, so the
+   racing test of W4-02 remains the proof.
 8. Recompute `content_hash` for every entry (uses `ledger.Hash`) and compare.
 11. No negative total. 12. Every entry and close has exactly one outbox row with a matching event type; no orphan outbox rows.
 Numbers follow design §9 (9 and 10 are not database checks in M1). Output: one line per check with count

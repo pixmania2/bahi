@@ -19,14 +19,14 @@ keep the metrics, drop the dashboard.
 - Metrics: `bahi_http_request_duration_seconds` histogram by route pattern, method, status;
   `bahi_tx_retries_total` by strategy and reason (`serialization`, `deadlock`); `bahi_tx_retry_exhausted_total`;
   `bahi_lock_wait_seconds` histogram by lock kind; `bahi_idempotent_replays_total`;
-  `bahi_db_pool_in_use`, `bahi_db_pool_acquire_wait_seconds`; `bahi_outbox_unpublished` gauge
-  (count of rows with `published_at is null`, sampled every 15 s through a query as `bahi_relay`).
+  `bahi_db_pool_in_use`, `bahi_db_pool_acquire_wait_seconds`.
 - `deploy/grafana/bahi-m1.json`: one dashboard with post p50/p99, request rate by status, retries by reason,
   lock wait p99, pool usage.
 - No metric label may carry a tenant id, account id or any unbounded value.
 
 ## Out of scope
-Alerts, SLO targets, log shipping, outbox lag SLI (needs the relay, M2).
+Alerts, SLO targets, log shipping, outbox metrics and the outbox lag SLI (the application role cannot
+read `outbox`; these arrive with the relay in M2).
 
 ## Acceptance tests
 - Unit test with an in-memory metric reader: one successful post increments the duration histogram once;

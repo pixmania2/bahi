@@ -13,7 +13,8 @@ ADR-0003, ADR-0004, all Proposed). The order of steps is part of the design:
    different hash → `409 idempotency-key-reused`. A concurrent duplicate blocks here until the first finishes.
 3. Shared advisory lock on the ledger (`pg_advisory_xact_lock_shared`, two-integer form: a constant class
    id and a hash of the ledger id), then read the close watermark (`max(closed_through)`).
-   `effective_date` on or before it → `409 period-closed`.
+   `effective_date` on or before it → `409 period-closed`. The entry's `created_at` is `clock_timestamp()`
+   read **after** this lock is held (not `now()`, which is the transaction start time).
 4. Resolve accounts (by id, or by code within the ledger). Lock their `account_balances` rows with
    `SELECT ... WHERE account_id = ANY($1) ORDER BY account_id FOR NO KEY UPDATE`.
 5. `ledger.NewEntry` and `ledger.Apply` against the locked rows.
