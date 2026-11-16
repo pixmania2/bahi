@@ -36,6 +36,11 @@ does not know or care which of those roles a tenant plays.
 | G9 | Reconciliation v1: import CSV bank statements, match by rule cascade, queue the rest as breaks |
 | G10 | A reproducible benchmark of three concurrency strategies with an invariant check after every run |
 
+**Milestones (owner decision, 2026-11-16, open question Q1).** The MVP is delivered in two parts.
+**M1 "ledger core"**: G1 to G6, G8, the outbox *table* of G7 (rows written, not yet relayed), and G10 with two
+strategies (lock-first and serializable). **M2**: G9 reconciliation, the relay to Redpanda that completes G7,
+and the third (optimistic) strategy. The issue backlog for M1 is in `docs/backlog/`.
+
 ### Non-goals
 
 | Non-goal | Why / where it lives instead |
@@ -542,7 +547,7 @@ database refuses to store it, and a test or the `verify` command would detect it
 | 4 | Limit flags hold at all times, counting pending on the limited side | Checked against locked rows before writing | `CHECK` constraints on `account_balances` | Concurrency test on one hot limited account | The `CHECK` makes this hold even under a strategy with a wrong lock |
 | 5 | A pending entry is committed or voided at most once, never both | Checked under lock | Unique index on `resolves_entry_id` | Racing commit/void test | "Exactly once" is not enforceable without expiry; open pending entries are legal |
 | 6 | Same idempotency key never yields two entries; a replay of a succeeded request returns the original response | Request hash comparison | Primary key `(tenant_id, key)`, written in the mutation's transaction | Concurrent same-key test; fault test of §8.3 | A *failed* first attempt stores nothing, so a later retry may succeed. This narrows "same key, same response" to succeeded requests (ADR-0003) |
-| 7 | No entry's effective date is on or before the close watermark that was in force when it committed | Checked under the ledger lock | Shared/exclusive ledger lock orders posting against close | Racing post/close test; `verify` compares each entry's `created_at` with the close log | |
+| 7 | No entry's effective date is on or before the close watermark that was in force when it committed | Checked under the ledger lock | Shared/exclusive ledger lock orders posting against close | Racing post/close test; `verify` compares each entry's `created_at` with the close log | Both timestamps are read from the wall clock after the ledger lock is held. The `verify` comparison is necessary, not sufficient; the racing test is the proof |
 | 8 | Entries are never mutated | No update path exists in the code | No `UPDATE`/`DELETE` grant; `content_hash` | `verify` recomputes every hash; privilege test | |
 | 9 | Recon: a statement line is in at most one match; matched amounts agree exactly | Matcher | Unique constraints on `matches` | Property test over random statements | Zero tolerance in v1 |
 | 10 | *(proposed)* A tenant can never read, change or reference another tenant's rows | Tenant from principal only | RLS with `FORCE`, composite foreign keys | Cross-tenant attack suite | |
@@ -682,8 +687,8 @@ Coverage target: 85% on `internal/money` and `internal/ledger`. No target on glu
 | W3 | Multi-leg: four-line entries (purchase with two tax lines) | If time allows |
 | W4 | Batch: 100 entries per request | **No.** Needs a batch endpoint that is not in the API (§16) |
 
-Matrix for MVP: {lock-first, optimistic, serializable} × {W1, W2} × {1, 16, 64 clients}, three runs each.
-That is 54 runs; at about two minutes each it fits in an evening. The full planned matrix (four engines,
+Matrix: {lock-first, serializable} × {W1, W2} × {1, 16, 64 clients}, three runs each, in M1: 36 runs.
+Adding the optimistic strategy in M2 makes it 54; at about two minutes each either fits in an evening. The full planned matrix (four engines,
 four workloads, four concurrency levels, three runs each) is 192 runs and is not an MVP deliverable.
 
 ### Method
@@ -768,7 +773,7 @@ compared against.
 
 | # | Question | Proposal | Blocks |
 |---|----------|----------|--------|
-| Q1 | Goals G1 to G10 are more than a five-week part-time MVP in a language being learned alongside. Split? | M1 "ledger core": G1 to G8 plus the benchmark with two strategies. M2: reconciliation, relay to Redpanda, third strategy | Backlog |
+| Q1 | Goals G1 to G10 are more than a five-week part-time MVP in a language being learned alongside. Split? | **Decided 2026-11-16: split** (see §2, Milestones) | Backlog |
 | Q2 | Accept the tighter wording of invariants 2, 5, 6 and the proposed invariants 10 to 13 (§9)? | Accept all; 6 is the one with a visible behaviour change | Tests, write-up |
 | Q3 | Where does the contract live: `bahi/api/` or the platform repo's `contracts/`? Two editable copies will drift | Source in the platform repo, vendored read-only into `bahi/api/` at a pinned version and checked in CI | Contracts |
 | Q4 | Must a reversal obey limit flags? If yes, reversing a deposit that was already spent fails | Yes in MVP (fail with `limit-exceeded`); revisit when the simulated bank needs forced reversals | Reversal issue |
