@@ -718,3 +718,66 @@ The owner replaces them with baselines after the first run and writes the conclu
 - Synthetic workload; W2's 90% skew is a choice, not an observation.
 - The deferred balance trigger and `CHECK` constraints cost something on every entry. Measure with and
   without once, publish both, keep them on.
+
+## 15. Alternatives considered
+
+Details, options and evidence live in the ADRs (`docs/adr/`). All are **Proposed**.
+
+| ADR | Decision area | Proposed direction | Main alternative rejected in the proposal |
+|-----|---------------|--------------------|-------------------------------------------|
+| 0001 | Concurrency and isolation | READ COMMITTED with balance rows locked in account-id order; optimistic and serializable kept behind a switch for the benchmark | SERIALIZABLE everywhere |
+| 0002 | Balance storage | Materialised totals in a narrow `account_balances` row, updated in the posting transaction | Compute from lines on read |
+| 0003 | Idempotency | Key row written in the mutation's transaction; only successes are remembered | Two-step key with an in-progress state and stored failures |
+| 0004 | Event publication | Outbox table with a single polling relay | Change data capture |
+| 0005 | Immutability and two-phase state | Insert-only journal; commit and void are entries; status is derived | `status` column updated in place |
+| 0006 | *(reserved)* TigerBeetle engine | Not drafted; stretch | |
+| 0007 | *(reserved)* Reconciliation matching model | Not drafted; §6.4 and the rule cascade are enough to start | |
+| 0008 | Money and assets | `int64` minor units, tenant-scoped asset registry, immutable scale | Arbitrary-precision decimals |
+| 0009 | Identifiers and ordering | UUIDv7 generated in the service; a bigint sequence only on the outbox | Database-generated ids; client-supplied ids |
+| 0010 | Tenancy | Shared schema, RLS on `tenant_id`, transaction-local setting, composite foreign keys | Schema or database per tenant |
+| 0011 | Period close and effective dating | Forward-only watermark with an append-only close log; advisory lock orders close against posting | Period rows with open/closed status |
+
+**No storage-engine interface in MVP.** The original sketch put an `Engine` interface between the service
+and Postgres so that TigerBeetle could slot in later. This design does not, for two reasons. An interface
+designed before its second implementation exists encodes guesses. And the second implementation cannot
+hold what this design stores: external references, descriptions, effective dates, the close log and the
+outbox would stay in Postgres, which turns "swap the engine" into "keep two stores consistent". That
+problem deserves its own ADR (0006) when the stretch work starts, with this design as the baseline it is
+compared against.
+
+## 16. Limitations and future work
+
+| Limitation | Consequence | What a team with six more months would do |
+|------------|-------------|-------------------------------------------|
+| Single Postgres primary | No failover; one machine's write capacity | Synchronous standby, then partition `entry_lines` by ledger or month |
+| A hot account is strictly serial | Throughput on one account is bounded by commit latency (§14) | For accounts with no limit flag (fee and settlement sinks), append balance deltas without locking and fold them periodically; batch many entries per commit; or split the account into shards |
+| One active relay, one topic keyed by ledger | Event throughput is one publisher's; one large ledger is one partition | Key by account with per-account events; multiple relays partitioned by tenant |
+| A poison event blocks the outbox | Events stall until an operator acts | Dead-letter path that preserves per-account order |
+| No batch posting endpoint | W4 not measured; bulk producers pay one round trip per entry | `POST /v1/entries:batch` with per-item results |
+| No pending expiry, no partial commit | Callers must void; a capture for less than the reservation needs void plus post | Timeouts with a sweeper; partial commit that releases the remainder |
+| No hash chain | A privileged database user could rewrite a row *and* its hash | Per-ledger chain or periodic Merkle root published outside the database |
+| As-of balance reads lines | Cost grows with the number of lines after the date | Snapshot totals at each period close and read forward from the snapshot |
+| Failed requests are not remembered by key | A retry after a state-dependent failure can succeed | Two-step keys that also store failures, with recovery for abandoned keys |
+| Effective date is not checked against any clock | A producer bug can date entries years away | Optional guard against a configured business clock |
+| Reconciliation is one-to-one, exact amount, CSV only | Split and combined payments become breaks | Many-to-many matching, scored narration matching, MT940 and camt.053 |
+| Authentication is static keys (if Q5 is accepted) | No rotation, no user identity | OIDC with scopes |
+| Tenants are created by an operator command | No self-service | Admin API |
+
+## 17. Open questions for the owner
+
+| # | Question | Proposal | Blocks |
+|---|----------|----------|--------|
+| Q1 | Goals G1 to G10 are more than a five-week part-time MVP in a language being learned alongside. Split? | M1 "ledger core": G1 to G8 plus the benchmark with two strategies. M2: reconciliation, relay to Redpanda, third strategy | Backlog |
+| Q2 | Accept the tighter wording of invariants 2, 5, 6 and the proposed invariants 10 to 13 (§9)? | Accept all; 6 is the one with a visible behaviour change | Tests, write-up |
+| Q3 | Where does the contract live: `bahi/api/` or the platform repo's `contracts/`? Two editable copies will drift | Source in the platform repo, vendored read-only into `bahi/api/` at a pinned version and checked in CI | Contracts |
+| Q4 | Must a reversal obey limit flags? If yes, reversing a deposit that was already spent fails | Yes in MVP (fail with `limit-exceeded`); revisit when the simulated bank needs forced reversals | Reversal issue |
+| Q5 | MVP authentication and tenant provisioning | Static hashed API keys behind an `Authenticator` interface; tenants and keys created by an operator command; OIDC later | Week 1 |
+| Q6 | May entry lines address accounts by code as well as id? | Yes: exactly one of `account_id` or `account_code` per line | Contracts |
+| Q7 | Entries only, or also a `/transfers` convenience resource for two-line entries? | Entries only. One write path to test | Contracts |
+| Q8 | Problem `type` URI scheme. Changing it later is a breaking change | A URL under a domain the owner controls if one exists by then; otherwise `urn:bahi:problem:<slug>` | Contracts |
+| Q9 | Guard against far-future or far-past effective dates? | None in MVP (callers may run on a simulated clock); document it | Posting issue |
+| Q10 | Idempotency key format and retention; status for key reuse | Opaque string up to 255 characters (UUID recommended); 7 days; `409` | Contracts |
+| Q11 | Account codes: the platform's example request uses codes (`5100-purchases`, `2310-input-cgst`) that disagree with the chart in `docs/reference/` | The reference chart wins; fix the example when the contract is written | Template issue |
+| Q12 | `SYSTEM_ONLY` in MVP? It needs scopes to mean anything | Keep the flag bit reserved; enforce it when authentication has scopes | Week 1 |
+| Q13 | Event partition key. An entry touches several accounts, so "key by account" cannot apply to entry events | Key by ledger, with the per-account ordering guarantee of §8.4 | Contracts |
+| Q14 | Cap on lines per entry and accounts per batch | 500 lines; 1,000 accounts | Contracts |
