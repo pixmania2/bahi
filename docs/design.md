@@ -133,3 +133,188 @@ goes to a suspense account until someone works out what it is.
 | Security | Least-privilege database roles; no secrets or account identifiers in logs |
 | Operability | One-command local run; structured logs; traces; three SLIs (§12) |
 | Cost | Runs on a laptop inside the shared compose stack |
+
+## 5. Architecture
+
+```mermaid
+flowchart TB
+    C[Producer / client] -->|HTTP JSON + Idempotency-Key| API[api: routing, authn, problem+json, OTel]
+    API --> L[ledger: validation, balancing, flags, hashing]
+    L --> ST[store: one transaction per mutation, sqlc queries]
+    ST --> PG[(PostgreSQL 16<br/>RLS by tenant)]
+    ST -->|same transaction| OB[(outbox)]
+    OB --> R[relay: single active instance] -->|at-least-once| RP[[Redpanda<br/>ledger.entries.v1]]
+    F[Statement file] --> IMP[recon: importer + bank profile] --> M[recon: matcher] --> BR[(breaks)]
+    M -->|read ledger lines| ST
+    V[verify command] -->|invariant queries| PG
+```
+
+| Component | Package | Responsibility | Must not |
+|-----------|---------|----------------|----------|
+| API | `internal/api` | HTTP, authentication, request decoding, error mapping, tracing | Contain ledger rules |
+| Money | `internal/money` | `Amount{Minor int64, Asset}`, checked arithmetic, parsing at import boundaries | Use floats; wrap on overflow |
+| Ledger | `internal/ledger` | Pure domain: entry construction, per-asset balance check, flag rules, content hash | Touch the database |
+| Store | `internal/store` | Transactions, locking strategy, sqlc queries, tenant context | Decide business rules |
+| Relay | `internal/relay` | Read unpublished outbox rows, publish, mark published | Transform payloads |
+| Recon | `internal/recon` | Statement import, matching, breaks | Write entries except through the ledger package |
+| Verify | `cmd/bahi verify` | Run the invariant queries of §9 | Mutate anything |
+
+One binary, three run modes: `bahi serve`, `bahi relay`, `bahi verify`. The relay is a separate mode so
+that it can run under a different database role (§11) and so that the API can scale without multiplying
+relays.
+
+**Concurrency strategy seam.** The store exposes one internal seam for the benchmark: how the balance rows
+of the accounts in an entry are protected (lock first, version check, or serializable retry; ADR-0001). Every
+other step of the write path is shared. This is deliberately *not* a storage-engine interface (see §15).
+
+**Ports.** Bahi has two outward ports: `EventPublisher` (Redpanda adapter; in-memory fake for unit tests) and
+`StatementSource` (file upload in MVP). Neither knows about any simulator.
+
+## 6. Data model
+
+Sketch only. Column types and constraints here are the design; the migration files are the implementation.
+All tables carry `tenant_id` and an RLS policy unless stated (ADR-0010).
+
+### 6.1 Tenancy, assets, accounts
+
+```sql
+tenants        (id uuid pk, name text unique, created_at timestamptz)
+
+ledgers        (id uuid pk, tenant_id, name text, created_at,
+                unique (tenant_id, name), unique (tenant_id, id))
+
+assets         (tenant_id, code text, kind text check (kind in ('currency','security')),
+                scale smallint check (scale between 0 and 8), created_at,
+                primary key (tenant_id, code))                          -- no UPDATE grant: scale is immutable
+
+accounts       (id uuid pk, tenant_id, ledger_id, code text, name text, asset_code text,
+                type text check (type in ('asset','liability','equity','income','expense')),
+                flags int not null default 0, created_at,
+                unique (ledger_id, code), unique (tenant_id, id),
+                foreign key (tenant_id, ledger_id)  references ledgers (tenant_id, id),
+                foreign key (tenant_id, asset_code) references assets  (tenant_id, code))
+
+account_balances (account_id uuid pk, tenant_id,
+                debits_posted  bigint not null default 0 check (debits_posted  >= 0),
+                credits_posted bigint not null default 0 check (credits_posted >= 0),
+                debits_pending bigint not null default 0 check (debits_pending >= 0),
+                credits_pending bigint not null default 0 check (credits_pending >= 0),
+                limit_debits  boolean not null,   -- copy of flag DEBITS_MUST_NOT_EXCEED_CREDITS
+                limit_credits boolean not null,   -- copy of flag CREDITS_MUST_NOT_EXCEED_DEBITS
+                closed boolean not null default false,
+                version bigint not null default 0,
+                check (not limit_debits  or debits_posted  + debits_pending  <= credits_posted),
+                check (not limit_credits or credits_posted + credits_pending <= debits_posted))
+```
+
+Points that matter:
+
+- **Assets are tenant-scoped** (ADR-0008). A depository tenant registers instruments at run time; a business
+  tenant only ever has `INR`. For `kind = 'currency'` the service checks the code and scale against an
+  ISO 4217 table compiled into the binary, so `INR` cannot be registered with scale 3.
+- **An account holds exactly one asset.** A line's asset is the account's asset; it is copied onto the line
+  so the per-asset balance check never needs a join.
+- **Static and mutable account state are split.** `accounts` is insert-only for the application role.
+  `account_balances` is the only ledger table the application may update, it is narrow, and it is the row
+  that gets locked on every posting (ADR-0002).
+- **Flags are immutable** after creation: `DEBITS_MUST_NOT_EXCEED_CREDITS`, `CREDITS_MUST_NOT_EXCEED_DEBITS`,
+  `SYSTEM_ONLY`. The two limit flags are copied to `account_balances` so that a `CHECK` constraint can
+  enforce them. The check counts pending amounts on the limited side, so a reservation cannot be overdrawn
+  either. Closing an account is state (`closed`), not a flag.
+- **Composite foreign keys include `tenant_id`.** Foreign-key checks run with the table owner's rights and
+  ignore RLS. Without `tenant_id` in the key, tenant A could reference tenant B's account by guessing its id
+  and the constraint would pass.
+
+**Chart templates.** A template is a named list of accounts (code, name, type, asset, flags) stored as a
+data file inside the repository and applied in the transaction that creates the ledger. MVP ships one,
+`in-smb-trading`, taken from `docs/reference/from-accounting-product.md` §2, with every account in `INR`.
+A template is applied once; there is no template versioning and no migration of existing ledgers.
+Sub-ledger accounts (`1400:<party>`, `2100:<party>`) are ordinary accounts created on demand by the producer;
+the colon is a naming convention, not a hierarchy.
+
+### 6.2 Journal
+
+```sql
+entries        (id uuid pk, tenant_id, ledger_id,
+                kind text check (kind in ('post','pending','commit','void')),
+                effective_date date not null, description text,
+                external_system text, external_id text,
+                reverses_entry_id uuid, resolves_entry_id uuid,
+                content_hash bytea not null, created_at timestamptz, created_by text,
+                unique (tenant_id, id))
+-- unique (ledger_id, external_system, external_id) where external_id is not null
+-- unique (resolves_entry_id) where resolves_entry_id is not null   => a pending entry is resolved at most once
+-- unique (reverses_entry_id) where reverses_entry_id is not null   => an entry is reversed at most once
+
+entry_lines    (tenant_id, entry_id, line_no int, account_id uuid, asset_code text,
+                direction char(1) check (direction in ('D','C')),
+                amount_minor bigint check (amount_minor > 0),
+                book char(1) check (book in ('P','N')),      -- P = posted book, N = pending book
+                effective_date date not null,                -- copied from the entry
+                primary key (entry_id, line_no),
+                foreign key (tenant_id, entry_id)   references entries  (tenant_id, id),
+                foreign key (tenant_id, account_id) references accounts (tenant_id, id))
+-- index (account_id, effective_date, entry_id, line_no) where book = 'P'   => statements, as-of balance
+
+period_closes  (tenant_id, ledger_id, closed_through date, closed_at timestamptz, closed_by text,
+                primary key (ledger_id, closed_through))    -- append-only; latest row is the watermark
+```
+
+How the four entry kinds use the two books (ADR-0005):
+
+| Kind | Lines written | Effect on `account_balances` | Links |
+|------|---------------|------------------------------|-------|
+| `post` | Posted book | `*_posted += amount` | `reverses_entry_id` set when it is a reversal |
+| `pending` | Pending book | `*_pending += amount` | none |
+| `commit` | Posted book (copy of the pending lines, with the commit's own effective date) | `*_pending -= amount`, `*_posted += amount` | `resolves_entry_id` |
+| `void` | None | `*_pending -= amount` | `resolves_entry_id` |
+
+Consequences: the application role needs **no `UPDATE` or `DELETE` on `entries` or `entry_lines`**; "status"
+is derived (a pending entry is open until a row with `resolves_entry_id` pointing at it exists); "exactly
+once, never both" for commit and void is a unique index, not application logic; and the posted book is
+self-contained, so statements and as-of balances read one kind of line.
+
+`content_hash` is SHA-256 over a canonical serialisation of the entry and its lines, computed in the ledger
+package before insert. `bahi verify` recomputes it. There is **no hash chain** across entries: a chain needs
+a lock on the ledger tip for every insert and would serialise all postings in a ledger (§16).
+
+### 6.3 Idempotency and outbox
+
+```sql
+idempotency_keys (tenant_id, key text, request_hash bytea not null,
+                response_status smallint, response_body jsonb, entry_id uuid, created_at timestamptz,
+                primary key (tenant_id, key))
+
+outbox         (seq bigint generated always as identity primary key,
+                event_id uuid not null unique, tenant_id uuid not null,
+                topic text, partition_key text, type text, subject text,
+                traceparent text, payload jsonb not null,
+                created_at timestamptz, published_at timestamptz)
+-- index (seq) where published_at is null
+-- No RLS. Application role: INSERT only. Relay role: SELECT, UPDATE (published_at), DELETE.
+```
+
+### 6.4 Reconciliation (v1)
+
+```sql
+bank_profiles    (id, tenant_id, name, column_map jsonb, date_format text, ...)
+bank_statements  (id, tenant_id, ledger_id, bank_account_id, profile_id, file_sha256 bytea,
+                  period_start date, period_end date, imported_at,
+                  unique (bank_account_id, file_sha256))               -- re-import of the same file is a no-op
+statement_lines  (id, tenant_id, statement_id, line_no, value_date date, direction char(1),
+                  amount_minor bigint, narration text, bank_ref text, raw jsonb,
+                  unique (statement_id, line_no))
+matches          (id, tenant_id, statement_line_id uuid unique, entry_id uuid, line_no int,
+                  rule text, matched_at, matched_by,
+                  unique (entry_id, line_no))                          -- one ledger line, one statement line
+breaks           (id, tenant_id, statement_line_id uuid null, entry_id uuid null, line_no int null,
+                  reason text, status text check (status in ('open','resolved')), opened_at, resolved_at,
+                  resolution text)
+```
+
+Reconciliation matches a statement line to **one posted ledger line on the bank account**, not to a whole
+entry: an entry that pays a supplier has a creditor line and a bank line, and only the bank line appears on
+the statement. Reconciliation tables are workflow state, not ledger records, so the application may update
+them. Two deliberate differences from the earlier schema sketch in the project playbook: matches are rows
+with unique constraints instead of id arrays (an array cannot enforce "a statement line is in at most one
+match"), and break age is computed at query time (a generated column cannot depend on the current date).
