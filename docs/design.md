@@ -618,3 +618,103 @@ JWT validation, so the ledger is not blocked on running an identity provider. Sc
 
 **Secrets:** database URLs and API key pepper from the environment; `.env` is ignored by git;
 `.env.example` documents the names.
+
+## 12. Observability
+
+| SLI | Definition | Why this one |
+|-----|------------|--------------|
+| Post latency | p99 of `POST /v1/entries` server time, successful requests | The headline path |
+| Write error rate | 5xx share of mutating requests (503 `retry-exhausted` counted separately) | Separates "broken" from "contended" |
+| Outbox lag | Age of the oldest row with `published_at is null` | The only signal that consumers are falling behind |
+| Open break age *(recon)* | Age of the oldest open break | Old breaks are the business risk reconciliation exists to expose |
+
+No SLO targets in MVP; the SLIs are measured and shown on one dashboard.
+
+- **Traces:** one span per request, child spans for the transaction and for lock acquisition (lock wait time
+  as an attribute). `traceparent` is stored on the outbox row and sent as an event header, so a trace
+  continues into consumers.
+- **Metrics:** request duration histogram by route and status; transaction retries by strategy and reason
+  (deadlock, serialization, version conflict); lock wait histogram; pool in-use and acquire wait; outbox
+  unpublished count and lag; idempotent replays; invariant violations found by `verify` (must be zero).
+- **Logs:** `log/slog` JSON. One line per request with tenant id, route, status, duration, trace id, entry
+  id. Never amounts with account identifiers together, never narration, never external ids.
+
+## 13. Testing strategy
+
+| Layer | What it proves | How | Runs |
+|-------|----------------|-----|------|
+| Unit | Money parsing and checked arithmetic; entry construction; flag rules; hash canonicalisation; matching rules | Table-driven `go test`; vectors listed in `docs/reference/from-accounting-product.md` §5 | Every push |
+| Property (pure) | Any generated entry either fails construction or balances per asset; reversal of a reversal restores totals in the model | `rapid` over the domain package, no database | Every push |
+| Property (stateful) | Invariants 1 to 8 and 11 to 12 after any sequence of create account, post, pending, commit, void, reverse, close, retry-with-same-key | `rapid` state machine against real Postgres with an in-memory reference model; after each step compare balances with the model, at the end run `verify` | Every push, small budget; nightly, large budget |
+| Integration | Each endpoint's success and every problem type in §7.3; pagination; as-of balances | Testcontainers Postgres, real HTTP handler | Every push |
+| Tenancy | Invariant 10: read, write, foreign key and unique-conflict attacks from tenant A against tenant B; bare connection sees nothing; privileges of each role | Testcontainers, connecting as the real roles | Every push |
+| Concurrency | Invariants under 64 to 256 goroutines: one hot limited account; many uniform accounts; racing commit/void; racing post/close; same key from N clients | Go test with `-race`, then `verify` | Every push (short), nightly (long) |
+| Fault | §8.3 rows 1 to 3 and the relay rows | Kill the backend connection at a named point (`pg_terminate_backend` from a test hook); Toxiproxy to drop the response after commit | Nightly |
+| Golden | CSV importer per bank profile | Fixture files, synthetic | Every push |
+| End to end | `make demo`: create tenant and ledger, post a month of synthetic activity, import a statement, show breaks, run `verify` | Script | Every push |
+
+Decisions inside the strategy:
+
+- **One Postgres container per test package, one fresh tenant per test.** RLS gives the isolation, which
+  means the tenancy mechanism is exercised by every test, and tests can run in parallel.
+- **The reference model is the oracle.** It is a few dozen lines: a map of account to four totals plus the
+  rules of §6.2. If the model and the database disagree, one of them is wrong, and finding out which is the
+  point.
+- **The deliberate race.** A build-tagged strategy that reads the balance, checks the limit and writes
+  without locking exists only in tests. The hot-account concurrency test must fail against it (with the
+  `CHECK` constraints dropped for that run) and pass against the real strategies. This proves the test can
+  see the bug it is meant to catch.
+- **Fault tests are two tests, not a framework.** Kill-before-commit and lose-response-after-commit cover
+  the claim in §1. More is future work.
+- **Budget:** push CI under five minutes. Anything longer goes to the nightly workflow.
+
+Coverage target: 85% on `internal/money` and `internal/ledger`. No target on glue.
+
+## 14. Performance plan
+
+### Workloads
+
+| ID | Description | In MVP benchmark |
+|----|-------------|------------------|
+| W1 | Uniform: 10,000 accounts, random two-line entries | Yes |
+| W2 | Hot account: 90% of entries credit one account | Yes |
+| W3 | Multi-leg: four-line entries (purchase with two tax lines) | If time allows |
+| W4 | Batch: 100 entries per request | **No.** Needs a batch endpoint that is not in the API (§16) |
+
+Matrix for MVP: {lock-first, optimistic, serializable} × {W1, W2} × {1, 16, 64 clients}, three runs each.
+That is 54 runs; at about two minutes each it fits in an evening. The full playbook matrix (four engines,
+four workloads, four concurrency levels) is 192 runs and is not an MVP deliverable.
+
+### Method
+
+| Concern | Choice |
+|---------|--------|
+| Load model | Open loop (constant arrival rate) for latency at fixed load, so slow responses do not hide queueing (coordinated omission). Closed loop only to find the saturation point |
+| Tool | k6 only. A custom Go generator is added only if k6 itself becomes the bottleneck |
+| Warm-up | 30 s discarded before each measured run |
+| Runs | Three per cell; report median and min-max |
+| Reported | Throughput, p50/p99/p99.9, retry and abort rate by reason, lock wait, CPU of service and Postgres |
+| Environment | Machine, OS, WSL2 and Docker versions, Postgres settings (`synchronous_commit`, `shared_buffers`, `max_connections`), pool size, where the load generator ran |
+| Correctness gate | `bahi verify` after every run; a failing run is reported as failing, not dropped |
+| Raw data | Committed under `docs/benchmarks/<date>-<name>/` with the scripts |
+
+### Provisional targets (hypotheses to test, not results)
+
+No number in this section has been measured. They are sanity floors chosen so that a miss is informative.
+The owner replaces them with baselines after the first run and writes the conclusions.
+
+| Workload | Provisional target | Reasoning |
+|----------|--------------------|-----------|
+| W1, 64 clients, lock-first | ≥ 1,000 entries/s with p99 ≤ 50 ms | Each entry is one short transaction with one durable commit; uniform accounts rarely collide, so group commit should help |
+| W2, any strategy | No throughput target. Expect roughly the single-writer rate regardless of client count | The hot row's lock is held until commit returns, so entries on that account are strictly serial and cannot share a WAL flush. Upper bound ≈ 1 / (time the lock is held), dominated by the commit flush |
+| W2, optimistic and serializable | Retry rate reported; expected to be high | Every concurrent writer on the hot row conflicts |
+| All | Zero invariant violations | The only target that is not provisional |
+
+### Threats to validity (known in advance)
+
+- Docker Desktop on WSL2 does not behave like a server disk; `fsync` cost is whatever the virtual disk gives.
+  Results compare strategies **on this machine**; they are not capacity claims.
+- Load generator, service and database share one laptop and compete for CPU.
+- Synthetic workload; W2's 90% skew is a choice, not an observation.
+- The deferred balance trigger and `CHECK` constraints cost something on every entry. Measure with and
+  without once, publish both, keep them on.
