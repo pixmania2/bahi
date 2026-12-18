@@ -2,7 +2,7 @@
 
 | Milestone | Week | Depends on | Author | Suggested model | Owner hours |
 |-----------|------|------------|--------|-----------------|-------------|
-| M1 Ledger core | 3 | W3-01 | **Owner writes the store functions.** AI drafts handlers and tests scaffolding | Sonnet | 5 |
+| M1 Ledger core | 3 | W3-01 | **Owner spec:** the commit/void rules, including whether limits are re-checked on commit. Claude implements | Sonnet | 2 |
 
 ## Context
 A pending entry reserves value: its lines go to the pending book (`N`) and add to `*_pending` totals. It is
@@ -45,4 +45,4 @@ Partial commit, expiry, commit with different lines.
 
 ## Definition of done
 - Tests pass with `-race`; the racing test passes 20 consecutive runs.
-- The owner wrote the two store functions; the pull request explains why limits are not re-checked on commit.
+- The two store functions follow the owner's spec; the pull request explains why limits are not re-checked on commit.

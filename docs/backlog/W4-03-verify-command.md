@@ -2,7 +2,7 @@
 
 | Milestone | Week | Depends on | Author | Suggested model | Owner hours |
 |-----------|------|------------|--------|-----------------|-------------|
-| M1 Ledger core | 4 | W3-03, W4-01, W4-02 | Owner writes or dictates each query; AI drafts the command and output | Sonnet | 3 |
+| M1 Ledger core | 4 | W3-03, W4-01, W4-02 | **Owner spec:** one-line wording of each invariant. Claude writes the SQL, the command and output | Sonnet | 2 |
 
 ## Context
 `bahi verify` is the oracle for concurrency tests, fault tests and benchmarks: a result without a clean

@@ -2,7 +2,7 @@
 
 | Milestone | Week | Depends on | Author | Suggested model | Owner hours |
 |-----------|------|------------|--------|-----------------|-------------|
-| M1 Ledger core | 3 | W2-03, W2-04, W2-05 | **Owner writes the store function.** AI drafts handler, sqlc queries, test scaffolding | Sonnet | 7 |
+| M1 Ledger core | 3 | W2-03, W2-04, W2-05 | **Owner spec:** step order and lock order (from ADR-0001), approved before the session. Claude implements | Sonnet | 3 |
 
 ## Context
 This is the headline path. One transaction at READ COMMITTED does everything (design §8.1; ADR-0001,
@@ -64,5 +64,5 @@ Through the HTTP handler against Testcontainers:
 ## Definition of done
 - All acceptance tests pass with `-race`, 20 consecutive runs of the two concurrency tests without a failure.
 - A source-grep test fails if any file other than `locks.go` mentions `account_balances` in an `UPDATE` or lock.
-- The owner wrote `PostEntry` and `lockBalances`; the pull request explains the step order and what breaks
+- `PostEntry` and `lockBalances` follow the owner's step-order spec; the pull request explains the step order and what breaks
   if steps 4 and 7 are swapped.

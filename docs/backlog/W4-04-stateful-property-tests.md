@@ -2,7 +2,7 @@
 
 | Milestone | Week | Depends on | Author | Suggested model | Owner hours |
 |-----------|------|------------|--------|-----------------|-------------|
-| M1 Ledger core | 4 | W4-03 | **Owner writes the model and the invariant assertions.** AI scaffolds the `rapid` state machine plumbing | Sonnet for plumbing | 6 |
+| M1 Ledger core | 4 | W4-03 | **Owner spec:** the model's rules and the invariant assertions. Claude writes `model.go` **in a session that has not read the store code**, plus the `rapid` plumbing | Sonnet | 3 |
 
 ## Context
 Property tests generate random sequences of operations against the real service and check that the
@@ -36,4 +36,5 @@ Concurrency (W5-01); faults (W5-02).
 
 ## Definition of done
 - Push CI total still under five minutes.
-- The owner wrote `model.go`; the pull request includes the mutation check output.
+- `model.go` was written from the owner's spec in a separate session that had not read the store code (the
+  pull request says so); the pull request includes the mutation check output.

@@ -2,7 +2,7 @@
 
 | Milestone | Week | Depends on | Author | Suggested model | Owner hours |
 |-----------|------|------------|--------|-----------------|-------------|
-| M1 Ledger core | 6 | W6-03 | **Owner runs it and writes analysis and conclusions.** AI may build tables and charts from the CSV | Haiku for tables only | 6 |
+| M1 Ledger core | 6 | W6-03 | Claude runs it on the owner's documented laptop (Remote Control) and builds tables and charts. **Owner writes the analysis and conclusions** | Haiku | 4 |
 
 ## Context
 `CLAUDE.md` forbids AI-written benchmark conclusions, and the design doc's §14 targets are untested

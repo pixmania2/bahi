@@ -2,7 +2,7 @@
 
 | Milestone | Week | Depends on | Author | Suggested model | Owner hours |
 |-----------|------|------------|--------|-----------------|-------------|
-| M1 Ledger core | 5 | W4-03 | Owner designs the scenarios; AI drafts the harness | Sonnet | 4 |
+| M1 Ledger core | 5 | W4-03 | **Owner spec:** the scenarios. Claude writes the harness and tests | Sonnet | 3 |
 
 ## Context
 The claim in design §1 is that no interleaving breaks an invariant. This suite hammers the service with

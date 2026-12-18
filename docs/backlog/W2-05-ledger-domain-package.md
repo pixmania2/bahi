@@ -2,7 +2,7 @@
 
 | Milestone | Week | Depends on | Author | Suggested model | Owner hours |
 |-----------|------|------------|--------|-----------------|-------------|
-| M1 Ledger core | 2 | W1-02 | **Owner writes the rules.** AI may scaffold test tables and generators | Sonnet for scaffolding only | 6 |
+| M1 Ledger core | 2 | W1-02 | **Owner spec:** rule table (what makes an entry valid, what `Reverse` produces, what `Hash` covers). Claude implements and tests | Sonnet | 3 |
 
 ## Context
 This package is the core of Bahi and the part the owner must be able to defend line by line. It has no
@@ -46,5 +46,5 @@ SQL, locking, idempotency, HTTP. Nothing here may import `pgx` or `net/http`.
 
 ## Definition of done
 - Coverage ≥ 85%; tests pass with `-race`.
-- The owner wrote `NewEntry`, `Apply`, `Reverse` and `Hash` by hand; the pull request says so and explains
-  the canonical encoding in a paragraph.
+- `NewEntry`, `Apply`, `Reverse` and `Hash` implement the owner's rule table row by row; the pull request maps
+  each table row to its test and explains the canonical encoding in a paragraph (explain-back).

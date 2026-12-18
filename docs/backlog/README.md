@@ -20,44 +20,46 @@ relay to Redpanda and the optimistic strategy are milestone M2 (outline produced
 | [W2-02](W2-02-http-skeleton-and-problem-json.md) | HTTP skeleton and problem+json | 2 | W1-01 | AI | Sonnet | 1.5 |
 | [W2-03](W2-03-ledgers-assets-accounts-and-chart-template.md) | Ledgers, assets, accounts, chart template | 2 | W1-05, W2-01, W2-02 | AI | Sonnet | 2 |
 | [W2-04](W2-04-journal-schema.md) | Schema: journal, close log, keys, outbox | 2 | W1-04 | AI | Sonnet | 3 |
-| [W2-05](W2-05-ledger-domain-package.md) | Ledger domain package | 2 | W1-02 | **Owner** | Sonnet (scaffolding) | 6 |
-| [W3-01](W3-01-posting-path.md) | Posting path | 3 | W2-03, W2-04, W2-05 | **Owner** + AI | Sonnet | 7 |
+| [W2-05](W2-05-ledger-domain-package.md) | Ledger domain package | 2 | W1-02 | **Owner spec** + AI | Sonnet | 3 |
+| [W3-01](W3-01-posting-path.md) | Posting path | 3 | W2-03, W2-04, W2-05 | **Owner spec** + AI | Sonnet | 3 |
 | [W3-02](W3-02-balance-and-statement.md) | Balance and statement endpoints | 3 | W3-01 | AI | Sonnet | 2 |
-| [W3-03](W3-03-pending-commit-void.md) | Pending, commit, void | 3 | W3-01 | **Owner** + AI | Sonnet | 5 |
+| [W3-03](W3-03-pending-commit-void.md) | Pending, commit, void | 3 | W3-01 | **Owner spec** + AI | Sonnet | 2 |
 | [W4-01](W4-01-reversal.md) | Reversal | 4 | W3-01 | AI | Sonnet | 2 |
 | [W4-02](W4-02-period-close.md) | Period close | 4 | W3-01 | AI | Sonnet | 3 |
-| [W4-03](W4-03-verify-command.md) | `bahi verify` | 4 | W3-03, W4-01, W4-02 | Owner + AI | Sonnet | 3 |
-| [W4-04](W4-04-stateful-property-tests.md) | Stateful property tests | 4 | W4-03 | **Owner** + AI | Sonnet (plumbing) | 6 |
-| [W5-01](W5-01-concurrency-suite.md) | Concurrency suite and deliberate race | 5 | W4-03 | Owner + AI | Sonnet | 4 |
+| [W4-03](W4-03-verify-command.md) | `bahi verify` | 4 | W3-03, W4-01, W4-02 | Owner spec + AI | Sonnet | 2 |
+| [W4-04](W4-04-stateful-property-tests.md) | Stateful property tests | 4 | W4-03 | **Owner spec** + AI (separate session) | Sonnet | 3 |
+| [W5-01](W5-01-concurrency-suite.md) | Concurrency suite and deliberate race | 5 | W4-03 | Owner spec + AI | Sonnet | 3 |
 | [W5-02](W5-02-fault-tests.md) | Fault tests | 5 | W3-01, W4-03 | AI | Sonnet | 3 |
 | [W5-03](W5-03-privilege-and-log-hygiene-tests.md) | Privilege, attack and log tests | 5 | W3-03 | AI | Haiku | 1.5 |
-| [W5-04](W5-04-serializable-strategy.md) | SERIALIZABLE strategy | 5 | W5-01 | Owner + AI | Sonnet | 4 |
+| [W5-04](W5-04-serializable-strategy.md) | SERIALIZABLE strategy | 5 | W5-01 | AI, owner review | Sonnet | 2 |
 | [W6-01](W6-01-demo-scenario.md) | `make demo` in CI | 6 | W4-02, W4-03 | AI | Haiku | 2 |
 | [W6-02](W6-02-observability-minimum.md) | Observability minimum | 6 | W5-04 | AI | Sonnet | 2 |
 | [W6-03](W6-03-benchmark-harness.md) | Benchmark harness | 6 | W5-04, W6-02 | AI, owner owns method | Sonnet | 3 |
-| [W6-04](W6-04-benchmark-run-and-report.md) | Benchmark run and report | 6 | W6-03 | **Owner** | Haiku (tables) | 6 |
+| [W6-04](W6-04-benchmark-run-and-report.md) | Benchmark run and report | 6 | W6-03 | AI runs; **owner concludes** | Haiku (tables) | 4 |
 | [W6-05](W6-05-readme-retro-and-m2-handoff.md) | README, retro, tag, M2 handoff | 6 | W6-01, W6-04 | Owner + AI | Haiku | 3 |
 
-"Owner h" is the owner's time: writing where the row says Owner, reviewing and explain-back elsewhere.
-It excludes the time a background session spends drafting.
+"Owner h" is the owner's time: writing the spec where the row says "Owner spec", reviewing and checking the
+explain-back everywhere. Since 2026-12-18 (handbook D15) the owner writes no code; Claude implements every
+issue on a branch and only the owner merges. It excludes the time a background session spends.
 
 | Week | Owner hours |
 |------|------------:|
 | 1 | 10.5 |
-| 2 | 14 |
-| 3 | 14 |
-| 4 | 14 |
-| 5 | 12.5 |
-| 6 | 16 |
-| **Total** | **81** |
+| 2 | 11 |
+| 3 | 7 |
+| 4 | 10 |
+| 5 | 9.5 |
+| 6 | 14 |
+| **Total** | **62** |
 
 ## Honest reading of the plan
 
-- 81 hours is the top of a six-week part-time budget with **no slack**, and the estimates assume Go is
-  no longer slowing the owner down by week 3. Expect seven to eight weeks.
-- The owner-written issues (W2-05, W3-01, W3-03, W4-04, W6-04) are 30 of the 81 hours and sit on the
-  critical path. Nothing downstream can be queued to a background session until W3-01 is merged.
-- Weeks 1 and 2 are where background sessions help most; weeks 3 and 4 are mostly the owner's own work.
+- Re-planned 2026-12-18 for handbook D15 (owner writes no code): 81 → 62 owner hours, about 10 a week,
+  which fits six weeks with a little slack. Allow ~3 h more for specs that need a second pass.
+- The critical path is now **spec ready → PR reviewed → merged**, not owner typing. Specs for W2-05, W3-01
+  and W3-03 should be ready a week ahead of their sessions; W3-01 still gates everything downstream.
+- The binding limits are Pro-plan usage (one or two issue sessions a day) and the owner's review turnaround.
+  CI must stay under five minutes, since integration tests run there (handbook D17).
 
 **Cut order if a week slips** (first cut first): W6-02 dashboard (keep the metrics) → statement endpoint in
 W3-02 (keep balance) → W5-02 for `commit` and `reverse` (keep `post`) → chart template extras in W2-03 →

@@ -2,7 +2,7 @@
 
 | Milestone | Week | Depends on | Author | Suggested model | Owner hours |
 |-----------|------|------------|--------|-----------------|-------------|
-| M1 Ledger core | 5 | W5-01 | Owner writes the retry loop; AI drafts the switch and CI matrix | Sonnet | 4 |
+| M1 Ledger core | 5 | W5-01 | Claude writes the retry loop, the switch and the CI matrix; owner checks the retry covers `COMMIT` | Sonnet | 2 |
 
 ## Context
 The benchmark compares concurrency strategies (ADR-0001 Proposed). The default locks balance rows first at
@@ -45,4 +45,4 @@ Optimistic strategy; changing the default; benchmark runs (W6-03).
 
 ## Definition of done
 - Both strategies green in CI; push CI total under five minutes (move long cases to nightly if needed).
-- The owner wrote the retry loop; the pull request explains why the retry must include `COMMIT`.
+- The pull request explains why the retry must include `COMMIT`, and the owner has confirmed it in review.
