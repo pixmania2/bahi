@@ -29,7 +29,7 @@ request struct (not the raw bytes). The entry id is a UUIDv7 generated in the se
 - `internal/store`: `lockBalances(tx, accountIDs)`: the only function allowed to lock or update
   `account_balances`; `PostEntry(ctx, principal, input, key, hash) (EntryResult, replayed bool, err)`.
 - Shared idempotency helper used by this and every later mutation (`begin`, `finish`).
-- `POST /v1/entries` with body `{ledger, effective_date, description, external_ref{system,id}?, mode, lines[]}`
+- `POST /v1/entries` with body `{ledger_id, effective_date, description, external_ref{system,id}?, mode, lines[]}`
   where a line is `{account_id | account_code, direction: "debit"|"credit", amount_minor}`. Only
   `mode: "post"` in this issue; `"pending"` returns `400` until W3-03.
 - `GET /v1/entries/{id}` returning header, lines, `status` (`posted` here), `reverses_entry_id`, `reversed_by`.

@@ -14,7 +14,8 @@ watermark. Open pending entries do not block a close. There is no re-open.
 
 ## Scope
 - `POST /v1/ledgers/{id}/close` body `{closed_through: "YYYY-MM-DD"}` → `201` `{ledger_id, closed_through,
-  closed_at, closed_by}`. Scope `ledger:close`. Idempotency helper.
+  previous_closed_through, closed_at, closed_by}` (contract `bahi/v1`). On or before the watermark →
+  `422 close-not-forward`; later than today in Asia/Kolkata → `409 close-in-future`. Scope `ledger:close`. Idempotency helper.
 - Store function: exclusive advisory lock (same key derivation as postings: one shared helper), then read
   `closed_at` from `clock_timestamp()` (after the lock is held, so it is later than the `created_at` of every
   posting that got in first), check
