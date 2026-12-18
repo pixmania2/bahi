@@ -1,6 +1,6 @@
 # ADR-0008: Money and asset representation
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-18)
 - **Date:** 2026-11-16
 - **Project:** P1 Bahi
 - **Deciders:** Hardik Agrawal
@@ -61,14 +61,37 @@ in the ADR pass.
 
 ## Decision
 
-_To be written by the owner._
+Decided by Hardik Agrawal on 2026-12-18, in his words, edited for the record:
+
+- **Amounts are `int64` minor units plus an asset code (option A).** Exact, fast, native in Go and Postgres.
+  An arbitrary-precision decimal buys a ceiling nobody will reach and invites fractions of a minor unit,
+  which a ledger must never hold. The ceiling applies to an account's lifetime turnover (ADR-0002 keeps
+  cumulative totals); at scale 2 that is about ₹92 quadrillion, far beyond any realistic account.
+- **Rounding belongs to the caller, never to the ledger.** Bahi never multiplies, divides or rounds. A producer
+  that computes tax or interest rounds to the minor unit and posts an explicit round-off line (for example to
+  `5900 Round off`) so the entry balances. A ledger that rounds is inventing money.
+- **An asset's scale is immutable.** Changing it would silently revalue every stored amount. More precision
+  means a new asset and an explicit conversion entry.
+- **Amounts on the wire are base-10 integer strings (W2)**, not JSON numbers, over the full `int64` range.
+  JavaScript reads numbers as doubles and silently loses precision above 2^53 − 1; at scale 8 that is only
+  about 90 million units. A string costs every client one parse; a number risks a silently wrong balance.
+  This departs from the reviewer's W3 recommendation above.
+- **Assets are registered per tenant**, with currency codes and scales checked against an ISO 4217 table in
+  the binary. One tenant's instruments are never visible to another, and no tenant can register `INR` with
+  the wrong scale.
+- The sub-decisions in the table above are accepted as proposed: positive amounts with a direction,
+  checked arithmetic, aggregates cast back to `bigint`, scale 0 to 8, multi-asset entries balanced per
+  asset, decimal text parsed only at the statement-import boundary.
 
 ## Consequences
 
-- Positive: _owner_
-- Negative / accepted risks: _owner_
-- Follow-ups: checked-arithmetic tests at the boundaries; contract text for the bound; ISO 4217 table
-  with a test that `INR` is scale 2.
+- Positive: amounts are exact end to end; overflow is an error, never a silent wrap; the contract cannot
+  corrupt amounts in any client language; rounding policy lives in one visible place per producer.
+- Negative / accepted risks: every client converts strings to integers; producers must implement rounding
+  and round-off lines themselves; an asset needing more than 8 decimals does not fit; a scale mistake at
+  registration can only be fixed by registering a new asset.
+- Follow-ups: checked-arithmetic tests at the `int64` boundaries (W1-02); strict string parse/format in the
+  money package and the decoder (W1-02, W2-02); ISO 4217 table with a test that `INR` is scale 2.
 
 ## How we'll know we were wrong
 

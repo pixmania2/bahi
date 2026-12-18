@@ -1,6 +1,6 @@
 # ADR-0002: Balance storage
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-18)
 - **Date:** 2026-11-16
 - **Project:** P1 Bahi
 - **Deciders:** Hardik Agrawal
@@ -45,14 +45,34 @@ concurrency test and benchmark. Without it, C is a cache nobody validates.
 
 ## Decision
 
-_To be written by the owner._
+Decided by Hardik Agrawal on 2026-12-18, in his words, edited for the record:
+
+- **Option C: one narrow `account_balances` row per account, updated in the same transaction as the entry's
+  lines, paired with the drift check in `bahi verify`.** The row makes balance reads and limit checks O(1)
+  and gives the database a place to enforce limit flags with `CHECK`. Because it is derived state, it is only
+  trusted together with `verify`, which re-adds the lines and compares (invariant 3), after every
+  concurrency test and every benchmark run.
+- **The row stores four cumulative totals** (`debits_posted`, `credits_posted`, `debits_pending`,
+  `credits_pending`), never a single signed balance. Posted totals only grow, so overflow, monotonicity and
+  drift are easy to reason about; the signed balance is derived from the account type.
+- **No snapshots in MVP: measure first, optimise later.** A balance as of a business date is computed from
+  posted lines through the partial index. Snapshots are added only if a measurement shows the as-of or
+  statement queries are too slow on a large account.
+- The remaining sub-proposals above are accepted as proposed: limit flags copied onto the row and enforced
+  by `CHECK`; a lower `fillfactor` with dead tuples watched in the benchmark; no hot-account relief until
+  the collapse has been measured.
 
 ## Consequences
 
-- Positive: _owner_
-- Negative / accepted risks: _owner_
-- Follow-ups if C is chosen: drift query in `verify`; an `account_balances` row is created in the same
-  statement as its account; no code path other than the store's posting functions may update the table.
+- Positive: O(1) balance reads and limit checks inside the posting transaction; the only updatable ledger
+  table is small, so privileges stay tight; limit flags hold even if a lock strategy is wrong, because the
+  database checks them.
+- Negative / accepted risks: the balance row is derived state that can drift if any code path bypasses the
+  store, so the drift check is mandatory, not optional; the row is the hot spot for busy accounts, and its
+  contention is what the benchmark measures; as-of queries cost grows with history until snapshots are added.
+- Follow-ups: the drift query in `verify` (W4-03); the balance row created in the same statement as its
+  account (W2-03); only the store's posting functions may update the table (W3-01); dead-tuple and update
+  latency figures in the benchmark report (W6-04).
 
 ## How we'll know we were wrong
 
