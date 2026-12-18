@@ -1,6 +1,6 @@
 # ADR-0005: Immutability enforcement and two-phase state
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-18)
 - **Date:** 2026-11-16
 - **Project:** P1 Bahi
 - **Deciders:** Hardik Agrawal
@@ -54,14 +54,34 @@ Related rules to settle alongside this decision (see also open question Q4 in th
 
 ## Decision
 
-_To be written by the owner._
+Decided by Hardik Agrawal on 2026-12-18, in his words, edited for the record:
+
+- **Part 1, immutability: 1D, all three layers, no hash chain.** The application role has only `SELECT` and
+  `INSERT` on journal tables; a trigger raises on any `UPDATE` or `DELETE` of journal rows, so even a
+  careless migration is stopped; and each entry carries a content hash that `bahi verify` recomputes. A hash
+  chain is not used, because it would make every posting in a ledger wait for the previous one.
+- **Part 2, commit and void: 2D, they are entries.** A commit or void is a new entry of kind `commit` or
+  `void` that points at the pending entry through `resolves_entry_id`, under a unique index, so a pending
+  entry is resolved at most once and never both ways. A commit writes its own posted lines with its own
+  effective date. The pending entry is never edited; its status is derived.
+- **Part 3, balance enforced by the database: 3B, keep the backstop.** A deferred constraint trigger sums
+  each entry's lines per asset at commit and rejects an unbalanced entry or one with fewer than two lines,
+  even though the domain code already refuses to build one.
+- **Related rules:** a `post` or `commit` entry is reversed at most once and a reversal cannot itself be
+  reversed; **a commit is for the full pending amount in MVP**. A smaller final amount (a ₹5,000 hold
+  settled at ₹4,200) is a void followed by a new entry. Partial commits are future work.
 
 ## Consequences
 
-- Positive: _owner_
-- Negative / accepted risks: _owner_
-- Follow-ups if 2D is chosen: API shows derived `status` and `resolved_by`; privilege tests connect as the
-  application role and attempt `UPDATE`, `DELETE` and `TRUNCATE`; `verify` recomputes hashes.
+- Positive: the journal is insert-only for every code path; "resolved at most once" is a unique index, not
+  application logic; every state change has its own id, creator, hash and event; an unbalanced entry cannot
+  be stored even if the code has a bug.
+- Negative / accepted risks: a database superuser can still rewrite rows and their hashes (detected only if
+  the hashes are anchored outside the database later); lines of two-phase flows are stored twice; a pending
+  entry's status is a lookup; the deferred trigger adds one aggregate per entry; no partial commits.
+- Follow-ups: derived `status` and `resolved_by` in the API (contract `bahi/v1`, done); privilege tests that
+  attempt `UPDATE`, `DELETE` and `TRUNCATE` as the application role (W5-03); hash recomputation in `verify`
+  (W4-03); the deferred trigger and the unique indexes (W2-04); rules C1-C5 and X1-X7 in the W2-05 spec.
 
 ## How we'll know we were wrong
 

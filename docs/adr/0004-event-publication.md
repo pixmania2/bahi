@@ -1,6 +1,6 @@
 # ADR-0004: Event publication
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-18)
 - **Date:** 2026-11-16
 - **Project:** P1 Bahi
 - **Deciders:** Hardik Agrawal
@@ -52,14 +52,34 @@ balances from events and compares them with `account_balances` would keep it hon
 
 ## Decision
 
-_To be written by the owner._
+Decided by Hardik Agrawal on 2026-12-18, in his words, edited for the record:
+
+- **Option A: a transactional outbox with a polling relay.** The event row is written in the same
+  transaction as the entry, so an entry and its event commit together or not at all. A small relay process
+  publishes outbox rows to Redpanda. Change data capture (option C) is not worth its infrastructure at this
+  scale; `LISTEN/NOTIFY` (option B) is added only if measured lag matters.
+- **The sub-proposals above are accepted:** the row holds the complete event, so the relay never reads ledger
+  tables; the relay finds work with `published_at is null order by seq`; one active relay, held by a session
+  advisory lock; a row is marked published only after the broker acknowledges it (idempotent producer,
+  `acks=all`); published rows are deleted after 7 days; the application role may only insert into the outbox.
+- **Ordering is per account, not global.** Events that touch the same account are published in the order
+  their transactions committed; unrelated accounts may interleave. The partition key is the ledger id, and
+  every event carries each touched account's balance `version`, so a consumer can detect a gap.
+- **Delivery is at least once.** Consumers drop duplicates by event `id`. A row that cannot be published
+  **stops the relay and raises an alert**; it is never skipped, because skipping would break the ordering
+  promise.
 
 ## Consequences
 
-- Positive: _owner_
-- Negative / accepted risks: _owner_
-- Follow-ups if A is chosen: lag metric and SLI; ordering test with two entries on one account committing
-  in a forced order; projection-consumer test; cleanup job.
+- Positive: no lost or phantom events; the relay is small, lives in the same codebase and is testable with
+  Testcontainers; consumers can verify ordering themselves through versions.
+- Negative / accepted risks: publish latency of up to one poll interval; one relay is a throughput ceiling;
+  every consumer must be idempotent; a poison row halts publication for all tenants until someone acts; the
+  per-account ordering promise depends on a write-path rule (the outbox insert comes after the balance rows
+  are locked) that the schema does not enforce.
+- Follow-ups: a test that fails if the outbox insert moves before the balance locks (W3-01, W5-01); a lag
+  metric and SLI; a minimal consumer in the test suite that rebuilds balances from events and compares them
+  with `account_balances`; the cleanup job. The relay itself is milestone M2; M1 writes outbox rows only.
 
 ## How we'll know we were wrong
 
