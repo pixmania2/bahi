@@ -1,6 +1,7 @@
 # Spec W2-05: ledger domain rules
 
-- **Status:** Draft by Claude for the owner's approval (handbook D15: the owner owns the spec, Claude implements).
+- **Status:** Approved by the owner on 2026-12-18, with S1-S4 accepted as proposed. Drafted by Claude (handbook D15:
+  the owner owns the spec, Claude implements). Changes go through a new PR that the owner approves.
 - **Implements:** design §3, §6.2, §9 (invariants 1, 3, 4, 5, 8, 11); ADR-0005 (two-phase as entries), ADR-0008 (money).
 - **Used by:** W2-05 (domain package), W3-01 (posting), W3-03 (commit and void), W4-01 (reversal), W4-04 (the
   property-test model is written from this table, in a separate session, without reading the code).
