@@ -3,6 +3,11 @@
 # Go itself is pinned in go.mod; an older local Go downloads the pinned
 # toolchain automatically (GOTOOLCHAIN=auto, the default).
 
+# Settings from .env (gitignored; copy .env.example) override the defaults
+# below and are exported to every recipe. Values in .env must not be quoted.
+-include .env
+export
+
 PLATFORM_DIR ?= ../money-stack-platform
 COMPOSE      := docker compose -f $(PLATFORM_DIR)/docker-compose.yml
 
@@ -43,8 +48,28 @@ $(GOLANGCI_LINT):
 	GOTOOLCHAIN=go$(GO_VERSION) GOBIN=$(CURDIR)/bin go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 	mv $(CURDIR)/bin/golangci-lint $@
 
-migrate: ## run goose migrations (placeholder)
-	@echo "make migrate: not implemented yet; the first migration arrives with W1-04" >&2; exit 1
+# make migrate settings. The defaults match the platform docker-compose and
+# are synthetic development values; real ones belong in .env.
+BAHI_DATABASE_URL   ?= postgres://money:money@localhost:5433/money?sslmode=disable
+BAHI_OWNER_PASSWORD ?= dev-bahi_owner
+BAHI_APP_PASSWORD    ?= dev-bahi_app
+BAHI_RELAY_PASSWORD  ?= dev-bahi_relay
+BAHI_MAINT_PASSWORD  ?= dev-bahi_maint
+BAHI_VERIFY_PASSWORD ?= dev-bahi_verify
+# psql client used for the bootstrap. Without a local psql, use the one in
+# the postgres image, for example:
+#   make migrate PSQL="docker run --rm -i --network host postgres:16 psql"
+PSQL ?= psql
+
+migrate: ## create the roles (deploy/bootstrap.sql, as BAHI_DATABASE_URL's superuser), then run goose as bahi_owner
+	$(PSQL) "$$BAHI_DATABASE_URL" -X -q -v ON_ERROR_STOP=1 \
+		-v owner_password="$$BAHI_OWNER_PASSWORD" \
+		-v app_password="$$BAHI_APP_PASSWORD" \
+		-v relay_password="$$BAHI_RELAY_PASSWORD" \
+		-v maint_password="$$BAHI_MAINT_PASSWORD" \
+		-v verify_password="$$BAHI_VERIFY_PASSWORD" \
+		< deploy/bootstrap.sql
+	go run ./cmd/bahi-migrate
 
 demo: ## run the demo scenario (placeholder)
 	@echo "make demo: not implemented yet; see W6-01" >&2; exit 1

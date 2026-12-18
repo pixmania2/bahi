@@ -6,7 +6,12 @@ Double-entry ledger service with bank reconciliation, in Go on PostgreSQL 16. De
 ## Build
 
 1. Install Go (any recent version; the pinned toolchain in `go.mod` downloads itself) and Docker.
-2. `make test` runs the unit tests with the race detector; `make lint` installs the pinned golangci-lint into `./bin` and runs it.
+2. `make test` runs all tests with the race detector, including database tests that start a PostgreSQL 16 container (Docker must be running); `go test -short ./...` skips the database tests; `make lint` installs the pinned golangci-lint into `./bin` and runs it.
 3. `go run ./cmd/bahi --help` lists the sub-commands (`serve`, `relay`, `verify`, `admin`).
 4. `make up` starts Postgres from `../money-stack-platform` (override with `PLATFORM_DIR=...`).
-5. Copy `.env.example` to `.env` for local settings; `make help` lists every target.
+5. `make migrate` creates the database roles (`deploy/bootstrap.sql`, needs `psql`) and runs the goose migrations as `bahi_owner`; it is safe to run again.
+6. Copy `.env.example` to `.env` for local settings; `make help` lists every target.
+
+## Tests
+
+Run one package alone with `go test ./internal/testdb/ -race -count=1` (any package path works; `-count=1` skips the cache, `-run TestName` picks one test). A package with database tests starts its own PostgreSQL container in `TestMain` through `internal/testdb` and removes it when done.
