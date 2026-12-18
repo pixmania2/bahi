@@ -12,8 +12,8 @@ sections are written by the owner, who then changes the status to Accepted.
 | [0001](0001-concurrency-strategy.md) | Concurrency strategy and isolation level for posting | Proposed |
 | [0002](0002-balance-storage.md) | Balance storage | Accepted 2026-12-18 |
 | [0003](0003-idempotency.md) | Idempotency semantics | Proposed |
-| [0004](0004-event-publication.md) | Event publication | Proposed |
-| [0005](0005-immutability-and-two-phase-state.md) | Immutability enforcement and two-phase state | Proposed |
+| [0004](0004-event-publication.md) | Event publication | Accepted 2026-12-18 |
+| [0005](0005-immutability-and-two-phase-state.md) | Immutability enforcement and two-phase state | Accepted 2026-12-18 |
 | 0006 | Engine abstraction for TigerBeetle | Reserved (stretch; not drafted) |
 | 0007 | Reconciliation matching model | Reserved (not drafted) |
 | [0008](0008-money-and-asset-representation.md) | Money and asset representation | Accepted 2026-12-18 |
