@@ -1,6 +1,6 @@
 # ADR-0010: Tenancy and row-level security
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-18)
 - **Date:** 2026-11-16
 - **Project:** P1 Bahi
 - **Deciders:** Hardik Agrawal
@@ -58,14 +58,31 @@ resources. A tenant can slow others down, and a superuser sees everything. RLS h
 
 ## Decision
 
-_To be written by the owner._
+Decided by Hardik Agrawal on 2026-12-18, in his words, edited for the record:
+
+- **Option A: one shared schema, `tenant_id` on every tenant table, PostgreSQL row-level security**, with every
+  sub-proposal in the table above. It fits a single deployment that serves businesses and the simulators,
+  keeps one migration path, and makes isolation hold even when the application has a bug.
+- **Fail closed.** A missing or empty `app.tenant_id` matches no rows and lets no insert pass.
+- **Another tenant's id is indistinguishable from an id that does not exist.** Both answer the same response:
+  `404 not-found` with the detail "Not found, or not accessible with this API key." The owner asked for a
+  clear "not permitted" message; it is given in that one shared response, because a separate error for
+  other tenants' ids would confirm that the id exists.
+- **The limit is stated openly** wherever isolation is claimed (README, write-up): all tenants share one
+  database, so RLS gives confidentiality and integrity, not performance isolation, and a database superuser
+  sees everything.
+- **The cross-tenant attack suite stays on the never-cut list** (W1-05, W5-03). The isolation claim is only as
+  strong as that suite.
 
 ## Consequences
 
-- Positive: _owner_
-- Negative / accepted risks: _owner_
-- Follow-ups if A is chosen: the attack suite; the missing-policy test; a measured RLS overhead number for
-  the benchmark report.
+- Positive: isolation is enforced below the application; one schema and one migration path; a tenant per
+  test is cheap; the attack suite gives a demonstrable claim instead of a promise.
+- Negative / accepted risks: every new tenant table must get a forced policy (caught by the missing-policy
+  test); a small per-query cost (to be measured); noisy-neighbour effects between tenants; workers that span
+  tenants (`verify`, key purge) need dedicated `BYPASSRLS` roles with the narrowest grants.
+- Follow-ups: the attack suite (W1-05, W5-03); the missing-policy test; a measured RLS overhead number in the
+  benchmark report; the shared not-found detail text in the contract.
 
 ## How we'll know we were wrong
 
