@@ -1,6 +1,6 @@
 # Spec W3-01: posting steps and lock order
 
-- **Status:** Draft by Claude for the owner's approval (handbook D15).
+- **Status:** Approved by the owner 2026-12-18 (drafted by Claude, handbook D15). T1 and T2 accepted as proposed.
 - **Implements:** ADR-0001 (lock first, ascending order), ADR-0003 option B (claim and lease), ADR-0004 (outbox
   after locks), ADR-0009 (UUIDv7 via `github.com/google/uuid`), ADR-0011 (advisory lock, watermark); domain rules
   from `W2-05-domain-rules.md`.
@@ -33,7 +33,7 @@
 | Rows locked in any order other than ascending `account_id`, or outside the helper | Deadlocks become possible |
 | P2 missing | A business failure could not be stored without also storing the half-done work |
 
-## Questions for the owner
+## Owner decisions (accepted 2026-12-18)
 
 | # | Question | Proposal |
 |---|----------|----------|
