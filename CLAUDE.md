@@ -5,7 +5,7 @@ Guidance for Claude Code in this repository.
 ## What this repository is
 Bahi is P1 of the Money Stack: a double-entry ledger service with bank reconciliation, written in Go, backed by PostgreSQL 16 (TigerBeetle as an alternative engine later). It is the system of record for the whole stack and also the engine inside the simulated bank, RTGS book and depository (see the platform repo `money-stack-platform`).
 
-The owner is learning Go with this project. Prefer clear, idiomatic, standard-library-first Go over clever code, and explain non-obvious Go idioms in PR descriptions.
+The owner is the architect and reviews every change but does not write the code (handbook D15). Prefer clear, idiomatic, standard-library-first Go over clever code, and explain non-obvious Go idioms in PR descriptions so the code can be reviewed by reading.
 
 ## Commands (create these targets as the repo grows)
 - `make up`: start Postgres (and later Redpanda) via the platform docker-compose
@@ -35,7 +35,10 @@ The owner is learning Go with this project. Prefer clear, idiomatic, standard-li
 ## How to work here
 - Change the contract (`api/openapi.yaml`, migrations) first, then code.
 - Write or update tests first for ledger logic; add a property test for any new invariant.
-- Keep PRs small and tied to one GitHub issue; describe what changed and how it was tested.
+- Work on a branch and open a PR to `main`; never commit or push to `main`, and never merge. Only the owner merges.
+- Keep PRs small and tied to one GitHub issue. The PR states the issue, the ADRs and invariants it implements, how it was tested (CI link), and an **Explain-back** section: the core logic in plain words, the step order, and what breaks if it changes.
+- Core issues (W2-05, W3-01, W3-03, W4-04 and others marked "owner spec") are implemented from the owner's spec attached to the issue. If the spec is missing, stop and ask; do not invent domain rules.
+- A test oracle (e.g. the property-test model) is written from the owner's spec in a separate session that has not read the code it checks.
 - Ask before adding a dependency.
-- **Do not write ADRs, invariants or benchmark conclusions**: the owner writes those. Draft code, tests and tooling only.
+- **Do not write ADR decisions, invariant wording or benchmark conclusions**: the owner writes those. You write all code, tests and tooling.
 - Reference rules carried over from the owner's accounting product: `docs/reference/from-accounting-product.md`.
