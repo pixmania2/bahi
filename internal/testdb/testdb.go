@@ -31,7 +31,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
@@ -132,7 +131,7 @@ func setUp() error {
 		roleURLs[r] = u.String()
 	}
 
-	if err := runBootstrap(ctx); err != nil {
+	if err := runBootstrap(ctx, dbName); err != nil {
 		return err
 	}
 	if _, err := dbmigrate.Up(ctx, roleURLs[Owner]); err != nil {
@@ -142,15 +141,15 @@ func setUp() error {
 }
 
 // runBootstrap copies deploy/bootstrap.sql into the container and runs it
-// with the container's own psql as the superuser, exactly as an operator
-// would. Running it again must succeed (it is idempotent).
-func runBootstrap(ctx context.Context) error {
+// in database db with the container's own psql as the superuser, exactly as
+// an operator would. Running it again must succeed (it is idempotent).
+func runBootstrap(ctx context.Context, db string) error {
 	if err := container.CopyToContainer(ctx, deploy.Bootstrap, bootstrapPath, 0o644); err != nil {
 		return fmt.Errorf("copy bootstrap.sql: %w", err)
 	}
 	cmd := []string{
 		"psql", "-X", "-q", "-v", "ON_ERROR_STOP=1",
-		"-U", superuser, "-d", dbName,
+		"-U", superuser, "-d", db,
 		"-v", "owner_password=" + password(Owner),
 		"-v", "app_password=" + password(App),
 		"-v", "relay_password=" + password(Relay),
@@ -221,13 +220,4 @@ func Pool(tb testing.TB, role Role) *pgxpool.Pool {
 	}
 	pools[role] = p
 	return p
-}
-
-// NewTenant will insert a fresh tenant as bahi_owner and return its id, so
-// each test works in its own tenant. The tenants table arrives with W1-04;
-// until then calling it fails the test.
-func NewTenant(tb testing.TB) uuid.UUID {
-	tb.Helper()
-	tb.Fatal("testdb: NewTenant is implemented in W1-04 (tenants table)")
-	return uuid.Nil
 }

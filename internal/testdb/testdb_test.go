@@ -73,7 +73,7 @@ func TestSetupIsIdempotent(t *testing.T) {
 		t.Skip("needs the database")
 	}
 	ctx := context.Background()
-	if err := runBootstrap(ctx); err != nil {
+	if err := runBootstrap(ctx, dbName); err != nil {
 		t.Fatalf("second bootstrap: %v", err)
 	}
 	n, err := dbmigrate.Up(ctx, roleURLs[Owner])

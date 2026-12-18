@@ -39,3 +39,24 @@ func Up(ctx context.Context, databaseURL string) (int, error) {
 	}
 	return len(results), nil
 }
+
+// DownTo connects to databaseURL and rolls migrations back, newest first,
+// until the database is at version (0 rolls back everything). It exists so
+// tests can prove each migration's Down section reverses its Up section; the
+// migration command does not expose it.
+func DownTo(ctx context.Context, databaseURL string, version int64) error {
+	db, err := sql.Open("pgx", databaseURL)
+	if err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS)
+	if err != nil {
+		return fmt.Errorf("load migrations: %w", err)
+	}
+	if _, err := provider.DownTo(ctx, version); err != nil {
+		return fmt.Errorf("roll back migrations: %w", err)
+	}
+	return nil
+}
