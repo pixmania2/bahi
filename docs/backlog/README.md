@@ -82,7 +82,7 @@ questions in `docs/design.md` §17. If the owner decides differently, these issu
 | ADR-0011 period close | W3-01, W4-02, W4-03 |
 | Q2 invariant wording | W4-03, W4-04 |
 | Q4 reversals and limits | W4-01 |
-| Q5 authentication | **W2-01 is blocked until answered** |
+| Q5 authentication | W2-01 (decided 2026-12-18 as proposed) |
 | Q6 account addressing by code | W3-01 |
 | Q8 problem type URIs, Q10 key format | W2-02 |
 | Q12 `SYSTEM_ONLY` | W1-04, W2-03 |

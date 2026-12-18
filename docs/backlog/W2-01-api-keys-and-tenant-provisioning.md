@@ -6,7 +6,7 @@
 
 ## Context
 Design §11 proposes (open question Q5) that MVP authenticates with static API keys behind a small interface,
-so the ledger does not depend on an identity provider yet. **Do not start until the owner has confirmed Q5.**
+so the ledger does not depend on an identity provider yet. Q5 was decided on 2026-12-18 as proposed in design §17.
 The tenant of a request comes only from the authenticated principal.
 
 ## Scope

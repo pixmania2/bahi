@@ -20,7 +20,8 @@ balance. A balance "as of" a business date is computed from posted lines (`book 
 - `GET /v1/accounts/{id}/statement?from=&to=&limit=&cursor=` → `{opening_balance_minor, lines: [{entry_id,
   line_no, effective_date, description, direction, amount_minor, running_balance_minor}], next_cursor}`.
   `limit` default 100, maximum 500. The cursor is opaque (base64 of the last key and the running balance).
-- Any total above 2^53 − 1 → `500` with a dedicated log line (cannot occur in tests; guard only).
+- Totals are returned as base-10 integer strings (design Q15); checked arithmetic overflow → `500` with a
+  dedicated log line (cannot occur in tests; guard only).
 
 ## Out of scope
 Trial balance and other reports; snapshots; filtering by description.

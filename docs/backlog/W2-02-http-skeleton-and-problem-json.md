@@ -15,8 +15,8 @@ one constant so it can be changed in a single place.
 - `internal/api/problem`: one Go value per row of the catalogue in design §7.3 (slug, status, title) and
   `Write(w, r, problem, detail, extensions)`. `instance` carries the trace id.
 - `internal/api/decode`: JSON decoding with `DisallowUnknownFields`, a 1 MiB body cap, rejection of trailing
-  data, and amounts decoded through `json.Number` so that fractions, exponents, strings and values above
-  2^53 − 1 are rejected with `validation-failed` and a JSON pointer to the field.
+  data, and amounts decoded as base-10 integer strings (design Q15) so that JSON numbers, fractions, exponents, leading
+  zeros and values outside `int64` are rejected with `validation-failed` and a JSON pointer to the field.
 - Middleware: request id, panic recovery (→ `internal`), structured request log with `log/slog` (tenant id,
   route pattern, status, duration, trace id; nothing from the body), OpenTelemetry HTTP instrumentation with
   W3C `traceparent` extraction.

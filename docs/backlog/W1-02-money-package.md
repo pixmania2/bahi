@@ -8,7 +8,8 @@
 Amounts are integer minor units with an asset code; never floats (design §6.1, ADR-0008). An asset is a
 currency (`INR`, scale 2) or a security (ISIN-like code, scale 0). Scale is 0 to 8 and never changes.
 Go's `int64` addition wraps silently on overflow, so the package provides checked arithmetic. Amounts
-accepted from or returned to API clients are bounded at 2^53 − 1 so JavaScript clients cannot lose precision.
+cross the API as base-10 integer strings over the full `int64` range (design Q15, decided 2026-12-18), so the
+package provides strict parse and format functions for that form.
 
 ## Scope
 In `internal/money`:
