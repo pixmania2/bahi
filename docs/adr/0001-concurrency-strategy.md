@@ -1,6 +1,6 @@
 # ADR-0001: Concurrency strategy and isolation level for posting
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-18)
 - **Date:** 2026-11-16
 - **Project:** P1 Bahi
 - **Deciders:** Hardik Agrawal
@@ -50,15 +50,27 @@ multiplies CI time and the number of failures to understand. That is the price o
 
 ## Decision
 
-_To be written by the owner._
+Decided by Hardik Agrawal on 2026-12-18, in his words, edited for the record:
+
+- **Default strategy: A, lock first**, at READ COMMITTED, with `FOR NO KEY UPDATE` on the balance rows and one
+  helper that every mutating path uses to take those locks. Postings wait for each other instead of failing.
+- **Comparison strategy for the benchmark: C, SERIALIZABLE with retry.** The headline result is lock-first
+  against serializable with N writers on one hot account. Optimistic (B) waits for milestone M2.
+- **Deadlocks are prevented, not handled:** every path locks balance rows in ascending account-id order, so
+  no two transactions can each hold a row the other wants. A deadlock can only appear if a code path skips
+  the helper, which is why the helper is the only place allowed to lock or update balance rows.
+- The `CHECK` constraints from option D stay in the schema whatever the strategy.
 
 ## Consequences
 
-- Positive: _owner_
-- Negative / accepted risks: _owner_
-- Follow-ups if A is chosen: a lint or test that fails when a store function updates `account_balances`
-  without going through the locking helper; `lock_timeout` set in every transaction; a counter for
-  deadlocks that should stay at zero.
+- Positive: simple to reason about; no retries in the normal case; fair waiting; deadlock-free by
+  construction; limit flags hold even if a strategy is wrong, because the database checks them.
+- Negative / accepted risks: a hot account serialises its postings, which is the collapse the benchmark
+  measures; every extra strategy runs the full test suites, multiplying CI time; the ordering rule is a
+  convention that only the helper and its tests enforce.
+- Follow-ups: a test that fails when a store function touches `account_balances` without the helper;
+  `lock_timeout` in every transaction; a deadlock counter that must stay at zero; the SERIALIZABLE strategy
+  (W5-04) with a retry loop that includes `COMMIT`.
 
 ## How we'll know we were wrong
 

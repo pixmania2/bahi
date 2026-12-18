@@ -1,6 +1,6 @@
 # ADR-0009: Identifiers and ordering
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-18)
 - **Date:** 2026-11-16
 - **Project:** P1 Bahi
 - **Deciders:** Hardik Agrawal
@@ -55,14 +55,25 @@ well-formed (version and variant bits).
 
 ## Decision
 
-_To be written by the owner._
+Decided by Hardik Agrawal on 2026-12-18, in his words, edited for the record:
+
+- **Option A: UUIDv7 generated in the service** for every entity, using the `github.com/google/uuid`
+  library (it provides version 7), not hand-written code. Approved as a dependency under the repository's
+  "ask before adding a dependency" rule.
+- **The ordering proposals above are accepted**, with one rule for code review: nothing may depend on id
+  order or on `created_at` for correctness. Per-account order comes from `account_balances.version`;
+  statements order by `(effective_date, entry_id, line_no)`; the relay orders by `outbox.seq`. There is no
+  global order of entries.
 
 ## Consequences
 
-- Positive: _owner_
-- Negative / accepted risks: _owner_
-- Follow-ups: a property test that shuffles commit order against id order and checks statements and
-  events are still correct; contract text saying ids are opaque and unordered.
+- Positive: ids are known before insert, so lines, outbox payload and hash are built in memory; index inserts
+  stay at the right edge; one id format across the stack.
+- Negative / accepted risks: ids leak their creation time (acceptable for a synthetic-data portfolio); one
+  more dependency to keep updated.
+- Follow-ups: a test that ids generated in a tight loop are unique and carry the right version and variant
+  bits; a property test that shuffles commit order against id order; contract text that ids are opaque and
+  unordered.
 
 ## How we'll know we were wrong
 

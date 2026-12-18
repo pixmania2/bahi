@@ -1,6 +1,6 @@
 # ADR-0003: Idempotency semantics
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-18)
 - **Date:** 2026-11-16
 - **Project:** P1 Bahi
 - **Deciders:** Hardik Agrawal
@@ -50,14 +50,39 @@ failed outcomes to be sticky is the trigger to revisit B.
 
 ## Decision
 
-_To be written by the owner._
+Decided by Hardik Agrawal on 2026-12-18, in his words, edited for the record:
+
+- **Option B: remember failures as well as successes.** This departs from the reviewer's recommendation (A).
+  A retry with the same key gets the same answer as the first attempt, including a business failure such as
+  `limit-exceeded`, so a client can never get "failed" first and "succeeded" later for the same key. To try
+  again after a failure, the client sends a new key. This matches how major payment APIs behave.
+- **How it works:** the key is inserted as *in progress* in its own short transaction, with a lease (proposed:
+  30 seconds). The mutation then runs, and its outcome is stored on the key row in the same transaction as
+  the mutation. A concurrent request with the same key while the first is in progress gets
+  `409 idempotency-key-in-progress` immediately instead of waiting. If the process dies, the lease expires
+  and the next retry takes over the key and runs the request afresh: nothing was committed, so nothing is
+  doubled.
+- **What is remembered:** successes and every business outcome of the domain (`409` and `422` problems).
+  **Not** remembered: `400` validation failures, `401`, and `5xx`/crashes; those never reached a decision,
+  so a retry is evaluated afresh.
+- The sub-decisions above stand: per-tenant scope; opaque key of 1 to 255 visible ASCII characters; request
+  hash over the canonical validated request; `409 idempotency-key-reused` on a mismatch; replay with
+  `Idempotent-Replayed: true`; 7-day retention; unique external reference kept as the second line of
+  defence. "Concurrent same key: wait" changes to "answer in progress".
+- **Invariant 6 keeps its original wording:** same key, same request, same response.
 
 ## Consequences
 
-- Positive: _owner_
-- Negative / accepted risks: _owner_
-- Follow-ups if A is chosen: reword invariant 6; purge job and role; replay counter metric; contract text
-  for `Idempotent-Replayed`.
+- Positive: the strongest client-facing guarantee; failures are sticky, so a retry storm cannot turn a
+  rejected payment into an accepted one; concurrent duplicates answer at once instead of holding a
+  connection.
+- Negative / accepted risks: two transactions per mutation instead of one; an in-progress state that needs a
+  lease and takeover logic, and a test for a crash mid-request; the key row is the one idempotency table the
+  application updates; clients must handle `409 in-progress` (retry later with the same key) and know that a
+  failed key is spent.
+- Follow-ups: contract update (new problem type, stored failures, replay of `409`/`422`); design §7.1 and
+  W3-01 step order; W2-04 schema (status, lease and outcome columns); a fault test that kills the process
+  between the two transactions; purge job and role; replay counter metric.
 
 ## How we'll know we were wrong
 
