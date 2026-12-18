@@ -26,6 +26,7 @@ One goose migration creating:
   line's `book` is wrong for the kind (`pending` → `N`; `post`, `commit` → `P`).
 - Trigger on `entries` and `entry_lines` that raises on any `UPDATE` or `DELETE`, and on `TRUNCATE`.
 - Trigger on `period_closes`: a new `closed_through` must be greater than the ledger's current maximum.
+- `idempotency_keys` carries `status`, `lease_token`, `lease_until` (design §6.3, ADR-0003 option B).
 - Grants: `bahi_app` `SELECT, INSERT` on `entries`, `entry_lines`, `period_closes`; `SELECT, INSERT, UPDATE`
   on `idempotency_keys`; `INSERT` only on `outbox`. `bahi_relay`: `SELECT, UPDATE (published_at), DELETE` on
   `outbox`. `bahi_maint`: `SELECT, DELETE` on `idempotency_keys`. `bahi_verify`: `SELECT` on all.
