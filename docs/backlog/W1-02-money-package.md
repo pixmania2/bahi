@@ -20,7 +20,10 @@ In `internal/money`:
 - `type Amount struct { Minor int64; Asset string }`.
 - `Add(a, b int64) (int64, error)` and `Sub(a, b int64) (int64, error)` returning `ErrOverflow`; `Sub` also
   returns `ErrNegative` when the result would be below zero (totals are never negative).
-- `const MaxWire = 1<<53 - 1` and `ValidateLineAmount(minor int64) error`: must be > 0 and ≤ `MaxWire`.
+- `ValidateLineAmount(minor int64) error`: must be > 0. No upper cap below `math.MaxInt64`: amounts cross
+  the wire as strings, so the earlier `MaxWire = 1<<53 - 1` bound is dropped (ADR-0008, Q15).
+- `ParseMinor(s string) (int64, error)` and `FormatMinor(int64) string` for the contract's integer-string
+  form `^(0|-?[1-9][0-9]{0,18})$` within the `int64` range.
 
 ## Out of scope
 Parsing decimal text, formatting for display, rounding, multiplication, division. Bahi never rounds.
@@ -30,7 +33,8 @@ Parsing decimal text, formatting for display, rounding, multiplication, division
 Table-driven tests covering at least:
 - `Add(math.MaxInt64, 1)` → `ErrOverflow`; `Add(math.MaxInt64-1, 1)` → ok.
 - `Sub(5, 6)` → `ErrNegative`; `Sub(5, 5)` → 0.
-- `ValidateLineAmount`: 0, −1 and `MaxWire+1` rejected; 1 and `MaxWire` accepted.
+- `ValidateLineAmount`: 0 and −1 rejected; 1, 2^53 and `math.MaxInt64` accepted.
+- `ParseMinor`: rejects `""`, `"-0"`, `"+1"`, `"007"`, `"1.5"`, `"1e3"` and values outside `int64`.
 - `Asset.Validate`: `INR` scale 2 ok; `INR` scale 3 rejected; currency `XXQ` rejected; security
   `INE000X01010` scale 0 ok; scale 9 rejected; scale −1 rejected.
 - A property test (`pgregory.net/rapid`): for any non-negative a, b, `Add` either errors or returns a value
