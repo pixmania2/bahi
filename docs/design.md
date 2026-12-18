@@ -287,6 +287,8 @@ a lock on the ledger tip for every insert and would serialise all postings in a 
 
 ```sql
 idempotency_keys (tenant_id, key text, request_hash bytea not null,
+                status text check (status in ('in_progress','completed')),
+                lease_token uuid not null, lease_until timestamptz not null,
                 response_status smallint, response_body jsonb, entry_id uuid, created_at timestamptz,
                 primary key (tenant_id, key))
 
@@ -362,27 +364,37 @@ Conventions:
 - **Versioning**: `/v1` in the path. Additive changes only within a version (rules to be listed with the
   contract).
 
-### 7.1 Idempotency (ADR-0003)
+### 7.1 Idempotency (ADR-0003, option B)
 
-Every mutating request carries `Idempotency-Key`. The key is scoped to the tenant. The key row is written
-**in the same transaction** as the mutation, so there is no visible "in progress" state and nothing to
-recover after a crash:
+Every mutating request carries `Idempotency-Key`, scoped to the tenant. **Successes and business outcomes are
+remembered**: a retry with the same key gets the same answer as the first attempt, including a `409` or
+`422`. A client that wants to try again after a failure sends a new key.
+
+The key goes through two transactions:
+
+1. **Claim** (short, own transaction): insert the key row as `in_progress` with the request hash, a fresh
+   `lease_token` and `lease_until = now() + 30 s`. If the key exists, lock it and decide: different hash →
+   `409 idempotency-key-reused`; `completed` → replay; `in_progress` with a live lease →
+   `409 idempotency-key-in-progress`; `in_progress` with an expired lease → take it over with a new token.
+2. **Mutation**: the work, then `UPDATE idempotency_keys SET status = 'completed', response ... WHERE key = $k
+   AND lease_token = $mine` **in the same transaction**. Zero rows means another attempt took the key over:
+   roll everything back. On a business error the transaction rolls back to a savepoint taken after the tenant
+   is set, stores the problem response on the key row the same way, and commits.
 
 | Situation | Result |
 |-----------|--------|
-| First request, succeeds | Mutation and key row commit together. Response stored |
-| Retry, same key, same request | Stored response returned with `Idempotent-Replayed: true`. No new entry |
+| First request succeeds, or fails with a business `409`/`422` | Outcome and key row commit together. Response stored |
+| Retry, same key, same request, first attempt finished | Stored response with `Idempotent-Replayed: true`. No new entry |
 | Same key, different request | `409 idempotency-key-reused` |
-| Two requests with the same key at the same instant | The second blocks on the key's unique index until the first finishes, then behaves as a retry |
-| First request failed (4xx, 5xx, crash before commit) | Nothing was stored. A retry is evaluated afresh |
+| Same key while the first attempt is still running | `409 idempotency-key-in-progress` at once; retry later with the same key |
+| First attempt failed with `400`, `401` or `5xx`, or the process died | Nothing stored; the claim is released (or its lease expires) and a retry is evaluated afresh |
+| A slow first attempt finishes after its lease was taken over | Its final `UPDATE` matches zero rows and it rolls back, so only one attempt can ever commit |
 | Different key, same `external_ref` | `409 duplicate-external-ref`, pointing at the existing entry |
 
-"Same request" means equal SHA-256 over method, path and the canonical re-serialisation of the *validated*
-request, not the raw bytes, so a client that re-encodes its JSON with a different key order still replays.
-The stored response is the body as it was at creation; it does not track later state (a replayed create of
-a pending entry still says pending after the entry was committed). Keys are kept for at least 24 hours
-(proposed: 7 days) and purged by a maintenance job; the unique external reference is the second line of
-defence after purge.
+"Same request" means equal SHA-256 over method, route and the canonical re-serialisation of the *validated*
+request, not the raw bytes. The stored response is the body as it was at creation; it does not track later
+state. Keys are kept for 7 days and purged by a maintenance job; the unique external reference is the second
+line of defence after purge.
 
 ### 7.2 Time
 
@@ -416,6 +428,7 @@ machine-readable specifics. Rule for status codes: **422** when the request can 
 | `not-pending` | 422 | Commit or void of an entry that is not of kind `pending` | |
 | `not-reversible` | 422 | Reverse of a pending, void or reversal entry | |
 | `idempotency-key-reused` | 409 | Same key, different request | |
+| `idempotency-key-in-progress` | 409 | Same key while the first attempt is still running | |
 | `duplicate-external-ref` | 409 | External reference already used in this ledger | `entry_id` |
 | `limit-exceeded` | 409 | A limit flag would be violated | `account_id`, `line_no` |
 | `account-closed` | 409 | Line touches a closed account | `account_id` |

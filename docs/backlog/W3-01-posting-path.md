@@ -8,9 +8,9 @@
 This is the headline path. One transaction at READ COMMITTED does everything (design §8.1; ADR-0001,
 ADR-0003, ADR-0004, all Proposed). The order of steps is part of the design:
 1. `set_config('app.tenant_id', ...)` (already done by `InTenantTx`).
-2. `INSERT INTO idempotency_keys ... ON CONFLICT DO NOTHING`. Zero rows inserted means the key exists:
-   read it; equal request hash → return the stored response with header `Idempotent-Replayed: true`;
-   different hash → `409 idempotency-key-reused`. A concurrent duplicate blocks here until the first finishes.
+2. Before this transaction, the **claim** transaction of design §7.1 (ADR-0003 option B) has inserted or
+   taken over the key as `in_progress` with this attempt's `lease_token`, or answered the request already
+   (replay, `idempotency-key-reused`, `idempotency-key-in-progress`). Take a savepoint here.
 3. Shared advisory lock on the ledger (`pg_advisory_xact_lock_shared`, two-integer form: a constant class
    id and a hash of the ledger id), then read the close watermark (`max(closed_through)`).
    `effective_date` on or before it → `409 period-closed`. The entry's `created_at` is `clock_timestamp()`
@@ -20,7 +20,9 @@ ADR-0003, ADR-0004, all Proposed). The order of steps is part of the design:
 5. `ledger.NewEntry` and `ledger.Apply` against the locked rows.
 6. Insert the entry and its lines; update the balance rows (relative update, `version = version + 1`).
 7. Insert one `outbox` row. **This must come after step 4.**
-8. Store the response in the idempotency row. Commit.
+8. `UPDATE idempotency_keys ... SET status = 'completed', response ... WHERE lease_token = $mine`; zero rows →
+   roll back (another attempt owns the key). On a business error (`409`/`422`): roll back to the savepoint,
+   store the problem response the same way, commit. Commit.
 
 The request hash is SHA-256 over method, route pattern and a deterministic re-encoding of the validated
 request struct (not the raw bytes). The entry id is a UUIDv7 generated in the service (ADR-0009).
