@@ -1,0 +1,86 @@
+# Spec W2-05: ledger domain rules
+
+- **Status:** Approved by the owner on 2026-12-18, with S1-S4 accepted as proposed. Drafted by Claude (handbook D15:
+  the owner owns the spec, Claude implements). Changes go through a new PR that the owner approves.
+- **Implements:** design §3, §6.2, §9 (invariants 1, 3, 4, 5, 8, 11); ADR-0005 (two-phase as entries), ADR-0008 (money).
+- **Used by:** W2-05 (domain package), W3-01 (posting), W3-03 (commit and void), W4-01 (reversal), W4-04 (the
+  property-test model is written from this table, in a separate session, without reading the code).
+
+Every row has an id. The implementation PR maps each id to at least one passing and one failing test.
+
+## 1. Building an entry (`NewEntry`, kinds `post` and `pending`)
+
+| Id | Rule | On violation |
+|----|------|--------------|
+| V1 | An entry has at least 2 and at most 500 lines (cap provisional, design Q14). | `invalid-entry` |
+| V2 | Each line names exactly one account (by id or by code), a direction (`debit` or `credit`) and an amount > 0. | `validation-failed` (shape) |
+| V3 | Every account exists **in the entry's ledger**. An account of another ledger is treated as unknown. | `unknown-account` + `line_no` |
+| V4 | A line's asset is its account's asset. The caller never supplies an asset on a line. | n/a (by construction) |
+| V5 | For **each asset** in the entry: Σ debits = Σ credits, using checked addition. | `unbalanced-entry` + `asset`, both sums |
+| V6 | Follows from V2 and V5: every asset in the entry has at least one debit and one credit, and its total is > 0. | `unbalanced-entry` |
+| V7 | A sum that overflows `int64` while checking V5 rejects the entry. | `invalid-entry` |
+| V8 | `effective_date` is required and is a valid calendar date. The close-watermark check is **not** here: it needs the ledger lock, so it belongs to the store (W3-01 step 3). | `validation-failed` |
+| V9 | `kind` is `post` or `pending`. `commit`, `void` and reversals are built only by their own functions (§3, §4). | `validation-failed` |
+| V10 | The same account may appear on several lines, including on both sides. *(Proposal; see S1.)* | allowed |
+| V11 | `line_no` is assigned 1..n in request order. The domain never reorders lines. | n/a |
+
+## 2. Applying an entry to balances (`Apply`)
+
+Input: the entry's kind and lines, and the **locked** balance rows of every account it touches.
+Output: the new rows, or an error. `Apply` changes nothing on error.
+
+| Id | Rule | On violation |
+|----|------|--------------|
+| A1 | `post`: a debit line adds to `debits_posted`, a credit line to `credits_posted`. | |
+| A2 | `pending`: a debit line adds to `debits_pending`, a credit line to `credits_pending`. | |
+| A3 | `commit` of pending entry P: for each line of P, subtract the amount from the pending total and add it to the posted total **on the same side**. | |
+| A4 | `void` of pending entry P: for each line of P, subtract the amount from the pending total on the same side. | |
+| A5 | After applying, for each touched account with `limit_debits`: `debits_posted + debits_pending ≤ credits_posted`. With `limit_credits`, the mirror image. Pending counts on the limited side, so a reservation cannot overdraw either. | `limit-exceeded` + `account_id`, first `line_no` on that account |
+| A6 | A5 is **not re-checked for `commit` and `void`.** Proof: a commit moves an amount from pending to posted on the same side, so the limited side's left-hand total is unchanged, and the other side's posted total can only grow; a void only shrinks a left-hand total. The database `CHECK` still guards both. | n/a |
+| A7 | A **closed** account rejects `post`, `pending`, `commit` and reversal lines. `void` is allowed on a closed account, because it only releases a reservation. *(Proposal; see S2. Closing accounts is outside M1, so this is unreachable until then.)* | `account-closed` + `account_id` |
+| A8 | All arithmetic is checked. An overflow, or a pending total that would go below zero, is a bug, never a client error. | `internal` (and a log line) |
+| A9 | Each touched account's `version` increases by exactly 1 per entry, however many lines touch it. | n/a |
+| A10 | Posted totals never decrease (invariant 11): only A3 and A4 ever subtract, and only from pending totals. | `internal` |
+
+## 3. Reversal (`Reverse`)
+
+| Id | Rule | On violation |
+|----|------|--------------|
+| X1 | Only entries of kind `post` that are not themselves reversals, and entries of kind `commit`, can be reversed. A pending entry is voided, not reversed. | `not-reversible` |
+| X2 | An entry is reversed at most once. The domain refuses when the original already has `reversed_by`; the unique index on `reverses_entry_id` is the backstop under concurrency. | `already-reversed` + `reversed_by` |
+| X3 | The reversal is a new `post` entry in the same ledger: same accounts and amounts, **every direction flipped**, same line order, `reverses_entry_id` = the original's id. | |
+| X4 | Its `effective_date` is supplied by the caller (required). It does not have to equal the original's date. | `validation-failed` |
+| X5 | It carries **no external reference** (the original's is unique per ledger). Its description defaults to `Reversal of <original id>` when none is given. | |
+| X6 | It goes through `Apply` as a `post`, so limit flags (A5) and closed accounts (A7) apply. This follows design Q4's proposal: reversing a deposit that was already spent fails. | `limit-exceeded`, `account-closed` |
+| X7 | Original followed by its reversal leaves every account's `debits_posted − credits_posted` unchanged. (Property test.) | |
+
+## 4. Commit and void (`Commit`, `Void`)
+
+| Id | Rule | On violation |
+|----|------|--------------|
+| C1 | Only an entry of kind `pending` can be committed or voided. | `not-pending` |
+| C2 | A pending entry is resolved at most once, by a commit **or** a void, never both (invariant 5). The domain refuses when `resolved_by` is set; the unique index on `resolves_entry_id` is the backstop. | `already-resolved` + `resolved_by` |
+| C3 | A commit is a new entry of kind `commit` whose lines copy the pending entry's lines (accounts, directions, amounts, order) into the posted book, with the commit's own `effective_date` (required). | |
+| C4 | A void is a new entry of kind `void` with **no lines** and the pending entry's `effective_date` (contract review R3). | |
+| C5 | Both set `resolves_entry_id` = the pending entry's id and go through `Apply` (A3, A4). | |
+
+## 5. Content hash (`Hash`)
+
+| Id | Rule |
+|----|------|
+| H1 | `content_hash` = SHA-256 over a canonical byte encoding of the entry. It is computed once, before insert, and never changes (invariant 8). `bahi verify` recomputes it. |
+| H2 | Encoding: the ASCII prefix `bahi-entry-v1`, then each field in the order below. A UUID is its 16 raw bytes; an integer is 8 bytes big-endian; a string or optional field is a 4-byte big-endian length followed by UTF-8 bytes (length 0 for absent). Length prefixes make the encoding unambiguous without escaping. |
+| H3 | Header fields, in order: `id`, `ledger_id`, `kind`, `effective_date` (as `YYYY-MM-DD`), `description`, `external_ref.system`, `external_ref.id`, `reverses_entry_id`, `resolves_entry_id`. |
+| H4 | Then the line count, then each line in `line_no` order: `line_no`, `account_id`, `asset`, `direction` (`D` or `C`), `amount_minor`. |
+| H5 | **Not** hashed: `created_at`, `created_by`, `content_hash` itself, account codes (the id is enough). *(Proposal; see S3.)* |
+| H6 | Changing any hashed field changes the hash; re-encoding the same entry gives the same hash. (Property test.) |
+| H7 | A new encoding gets a new prefix (`bahi-entry-v2`); old entries keep their v1 hash. |
+
+## Questions for the owner
+
+| # | Question | Proposal |
+|---|----------|----------|
+| S1 | May one account appear on several lines of an entry, even on both sides? | Yes. Rejecting it adds a rule with no correctness gain, and real vouchers sometimes split one account across lines |
+| S2 | Commit or void touching an account closed in the meantime? | Commit rejected, void allowed |
+| S3 | Include `created_at` in the hash? | No. It is set by the database clock after the lock (W3-01 step 3) and is evidence of *when*, not *what*; keeping it out lets the domain compute the hash before insert |
+| S4 | Default description of a reversal | `Reversal of <original id>` |
