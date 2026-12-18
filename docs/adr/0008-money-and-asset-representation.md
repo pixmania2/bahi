@@ -54,6 +54,11 @@ project that case can only arise with a high-scale asset and enormous turnover.
 The decision that is expensive to change later is the wire format, because it is in the public contract.
 It should be settled before the OpenAPI document is written.
 
+**Owner input, 2026-12-18 (design Q15):** the owner chose **W2, JSON strings**, against the W3
+recommendation above, because scale-8 assets make the 2^53 − 1 bound reachable (about 90 million units)
+and the MCP server and Munshi are TypeScript clients. The Decision section is still the owner's to write
+in the ADR pass.
+
 ## Decision
 
 _To be written by the owner._

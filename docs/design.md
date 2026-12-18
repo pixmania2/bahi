@@ -349,10 +349,11 @@ express. Paths are under `/v1`.
 
 Conventions:
 
-- **Money on the wire**: `{"amount_minor": 1180000, "asset": "INR"}` inside balances; lines carry
-  `amount_minor` only, because the asset is the account's. Integers only; a JSON number with a fraction or
-  exponent is rejected, and so is any amount above 2^53 − 1, the largest integer a JavaScript client can
-  hold exactly (ADR-0008, open question Q15).
+- **Money on the wire**: `{"amount_minor": "1180000", "asset": "INR"}` inside balances; lines carry
+  `amount_minor` only, because the asset is the account's. Amounts are **base-10 integer strings** covering
+  the full `int64` range: digits only, no leading zeros, no fraction or exponent, a leading `-` only on
+  signed fields such as balances. A JSON number in an amount field is rejected (ADR-0008, Q15 decided
+  2026-12-18).
 - **Account addressing in lines**: by `account_id`, or by `account_code` within the entry's ledger (open
   question Q6). Producers think in codes; ids are stable across renames.
 - **Tenant** comes from the authenticated principal, never from the body, path or a header set by the client.
@@ -775,16 +776,16 @@ compared against.
 |---|----------|----------|--------|
 | Q1 | Goals G1 to G10 are more than a five-week part-time MVP in a language being learned alongside. Split? | **Decided 2026-11-16: split** (see §2, Milestones) | Backlog |
 | Q2 | Accept the tighter wording of invariants 2, 5, 6 and the proposed invariants 10 to 13 (§9)? | Accept all; 6 is the one with a visible behaviour change | Tests, write-up |
-| Q3 | Where does the contract live: `bahi/api/` or the platform repo's `contracts/`? Two editable copies will drift | Source in the platform repo, vendored read-only into `bahi/api/` at a pinned version and checked in CI | Contracts |
+| Q3 | Where does the contract live: `bahi/api/` or the platform repo's `contracts/`? Two editable copies will drift | **Decided 2026-12-18:** source in the platform repo, vendored read-only into `bahi/api/` at a pinned version and checked in CI | Contracts |
 | Q4 | Must a reversal obey limit flags? If yes, reversing a deposit that was already spent fails | Yes in MVP (fail with `limit-exceeded`); revisit when the simulated bank needs forced reversals | Reversal issue |
-| Q5 | MVP authentication and tenant provisioning | Static hashed API keys behind an `Authenticator` interface; tenants and keys created by an operator command; OIDC later | Week 1 |
-| Q6 | May entry lines address accounts by code as well as id? | Yes: exactly one of `account_id` or `account_code` per line | Contracts |
-| Q7 | Entries only, or also a `/transfers` convenience resource for two-line entries? | Entries only. One write path to test | Contracts |
-| Q8 | Problem `type` URI scheme. Changing it later is a breaking change | A URL under a domain the owner controls if one exists by then; otherwise `urn:bahi:problem:<slug>` | Contracts |
+| Q5 | MVP authentication and tenant provisioning | **Decided 2026-12-18:** static hashed API keys behind an `Authenticator` interface; tenants and keys created by an operator command; OIDC later. Unblocks W2-01 | Week 1 |
+| Q6 | May entry lines address accounts by code as well as id? | **Decided 2026-12-18:** yes, exactly one of `account_id` or `account_code` per line | Contracts |
+| Q7 | Entries only, or also a `/transfers` convenience resource for two-line entries? | **Decided 2026-12-18:** entries only. One write path to test | Contracts |
+| Q8 | Problem `type` URI scheme. Changing it later is a breaking change | **Decided 2026-12-18:** `urn:bahi:problem:<slug>` (no domain yet, D14 open) | Contracts |
 | Q9 | Guard against far-future or far-past effective dates? | None in MVP (callers may run on a simulated clock); document it | Posting issue |
-| Q10 | Idempotency key format and retention; status for key reuse | Opaque string up to 255 characters (UUID recommended); 7 days; `409` | Contracts |
+| Q10 | Idempotency key format and retention; status for key reuse | **Decided 2026-12-18:** opaque string up to 255 characters (UUID recommended); 7 days; `409` | Contracts |
 | Q11 | Account codes: the platform's example request uses codes (`5100-purchases`, `2310-input-cgst`) that disagree with the chart in `docs/reference/` | The reference chart wins; fix the example when the contract is written | Template issue |
 | Q12 | `SYSTEM_ONLY` in MVP? It needs scopes to mean anything | Keep the flag bit reserved; enforce it when authentication has scopes | Week 1 |
-| Q13 | Event partition key. An entry touches several accounts, so "key by account" cannot apply to entry events | Key by ledger, with the per-account ordering guarantee of §8.4 | Contracts |
+| Q13 | Event partition key. An entry touches several accounts, so "key by account" cannot apply to entry events | **Decided 2026-12-18:** key by ledger, with the per-account ordering guarantee of §8.4 | Contracts |
 | Q14 | Cap on lines per entry and accounts per batch | 500 lines; 1,000 accounts | Contracts |
-| Q15 | Amounts on the wire: JSON number, JSON string, or number with a documented bound (ADR-0008) | Number, bounded at 2^53 − 1 | Contracts |
+| Q15 | Amounts on the wire: JSON number, JSON string, or number with a documented bound (ADR-0008) | **Decided 2026-12-18: base-10 integer strings** over the full `int64` range (owner chose against the earlier proposal of a number bounded at 2^53 − 1) | Contracts |
