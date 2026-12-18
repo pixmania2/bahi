@@ -1,6 +1,6 @@
 # ADR-0011: Period close and effective dating
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-18)
 - **Date:** 2026-11-16
 - **Project:** P1 Bahi
 - **Deciders:** Hardik Agrawal
@@ -67,14 +67,26 @@ Other rules that follow:
 
 ## Decision
 
-_To be written by the owner._
+Decided by Hardik Agrawal on 2026-12-18, in his words, edited for the record:
+
+- **A forward-only close watermark (option A).** "Books locked up to a date" only moves forward and is never
+  re-opened; a correction to a closed period is a new entry in the open period. Re-opening would need a new
+  ADR.
+- **Close is ordered against postings with an advisory lock (option 2):** postings take a shared lock keyed
+  by the ledger, a close takes it exclusively, so one always waits for the other. It lives in the same store
+  helper that locks balance rows.
+- **The effective date is always supplied by the caller (option X)** and is never defaulted. An entry dated on
+  or before the watermark is **rejected** with `period-closed`; it is never moved silently to the next open
+  date. A close later than today in Asia/Kolkata is rejected (`close-in-future`, contract review R7).
 
 ## Consequences
 
-- Positive: _owner_
-- Negative / accepted risks: _owner_
-- Follow-ups: racing post/close test; `verify` query comparing each entry's creation time with the close
-  log; contract text for `period-closed`; note in the README that re-open is not supported.
+- Positive: invariant 7 is one comparison on the write path; no gaps or overlaps of periods are possible;
+  works on a simulated clock; no time-zone conversion in the write path.
+- Negative / accepted risks: no re-open, so a mistaken close can only be corrected forward; every posting
+  takes a shared advisory lock; a producer bug can date entries anywhere in the open range.
+- Follow-ups: racing post/close test; `verify` query comparing each entry's creation time with the close log;
+  README note that re-open is not supported.
 
 ## How we'll know we were wrong
 
