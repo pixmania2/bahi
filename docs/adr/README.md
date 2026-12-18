@@ -16,7 +16,7 @@ sections are written by the owner, who then changes the status to Accepted.
 | [0005](0005-immutability-and-two-phase-state.md) | Immutability enforcement and two-phase state | Proposed |
 | 0006 | Engine abstraction for TigerBeetle | Reserved (stretch; not drafted) |
 | 0007 | Reconciliation matching model | Reserved (not drafted) |
-| [0008](0008-money-and-asset-representation.md) | Money and asset representation | Proposed |
+| [0008](0008-money-and-asset-representation.md) | Money and asset representation | Accepted 2026-12-18 |
 | [0009](0009-identifiers-and-ordering.md) | Identifiers and ordering | Proposed |
 | [0010](0010-tenancy-and-row-level-security.md) | Tenancy and row-level security | Proposed |
 | [0011](0011-period-close-and-effective-dating.md) | Period close and effective dating | Proposed |
