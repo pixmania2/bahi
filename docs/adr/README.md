@@ -10,7 +10,7 @@ sections are written by the owner, who then changes the status to Accepted.
 | ADR | Title | Status |
 |-----|-------|--------|
 | [0001](0001-concurrency-strategy.md) | Concurrency strategy and isolation level for posting | Proposed |
-| [0002](0002-balance-storage.md) | Balance storage | Proposed |
+| [0002](0002-balance-storage.md) | Balance storage | Accepted 2026-12-18 |
 | [0003](0003-idempotency.md) | Idempotency semantics | Proposed |
 | [0004](0004-event-publication.md) | Event publication | Proposed |
 | [0005](0005-immutability-and-two-phase-state.md) | Immutability enforcement and two-phase state | Proposed |
