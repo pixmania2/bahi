@@ -1,0 +1,18 @@
+# golangci-lint v2 configuration. Version pinned in Makefile, .tool-versions and CI.
+version: "2"
+
+linters:
+  # "standard" is golangci-lint's default set: errcheck, govet, ineffassign,
+  # staticcheck and unused. errcheck, govet and staticcheck are listed again
+  # below so the required set is visible in one place.
+  default: standard
+  enable:
+    - errcheck
+    - govet
+    - staticcheck
+    - gosec         # security checks (hard-coded credentials, unsafe file perms, ...)
+    - sqlclosecheck # sql.Rows / sql.Stmt must be closed
+
+formatters:
+  enable:
+    - gofmt
