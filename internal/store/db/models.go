@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Account struct {
@@ -33,6 +34,16 @@ type AccountBalance struct {
 	LimitCredits   bool
 	Closed         bool
 	Version        int64
+}
+
+type ApiKey struct {
+	ID        uuid.UUID
+	TenantID  uuid.UUID
+	KeyHash   []byte
+	Scopes    []string
+	Label     string
+	CreatedAt time.Time
+	RevokedAt pgtype.Timestamptz
 }
 
 type Asset struct {
