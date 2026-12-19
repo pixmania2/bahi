@@ -48,4 +48,5 @@ jobs:
       - name: CLI smoke test
         run: |
           go run ./cmd/bahi --help
-          if go run ./cmd/bahi serve; then echo "serve should exit 1"; exit 1; fi
+          # serve without BAHI_APP_DATABASE_URL must refuse to start.
+          if go run ./cmd/bahi serve; then echo "serve without config should exit 1"; exit 1; fi

@@ -34,7 +34,7 @@ type command struct {
 
 // commands lists the run modes in the order --help shows them.
 var commands = []command{
-	{name: "serve", summary: "run the HTTP API", issue: "W2-02"},
+	{name: "serve", summary: "run the HTTP API", issue: "W2-02", run: runServe},
 	{name: "relay", summary: "publish outbox rows to the event bus", issue: "milestone M2"},
 	{name: "verify", summary: "run the ledger invariant checks (read-only)", issue: "W4-03"},
 	{name: "admin", summary: "create tenants and API keys", issue: "W2-01", run: runAdmin},

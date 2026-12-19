@@ -29,7 +29,10 @@ Business endpoints; metrics (W6-02).
 
 ## Acceptance tests
 - Unknown field in a body → `400 validation-failed` naming the field.
-- `{"amount_minor": 1.5}`, `1e3`, `"100"`, `9007199254740992` → rejected; `9007199254740991` → accepted by the decoder.
+- `{"amount_minor": 1.5}`, `1e3`, `100`, `9007199254740992` (JSON numbers), `"0100"` and `"9223372036854775808"` →
+  rejected; `"100"`, `"9007199254740992"` and `"9223372036854775807"` → accepted by the decoder. (Updated for Q15,
+  decided 2026-12-18: amounts are base-10 integer strings over the full `int64` range, so the original line, written
+  for JSON numbers with a 2^53 − 1 bound, no longer applies.)
 - Body over 1 MiB → `400`. Two JSON documents in one body → `400`.
 - A handler that panics → `500` problem with no stack trace in the body; the log line has the trace id.
 - Every problem response has `Content-Type: application/problem+json` and the five standard members.
