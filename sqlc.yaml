@@ -1,0 +1,22 @@
+# sqlc turns the SQL in internal/store/queries into typed Go in
+# internal/store/db. Version pinned in Makefile, .tool-versions and CI.
+# Regenerate with `make generate`; CI fails if the committed code is stale.
+version: "2"
+sql:
+  - engine: postgresql
+    # sqlc reads the goose files and ignores their -- +goose Down sections.
+    schema: migrations
+    queries: internal/store/queries
+    gen:
+      go:
+        package: db
+        out: internal/store/db
+        sql_package: pgx/v5
+        emit_methods_with_db_argument: false
+        overrides:
+          # Ids are UUIDv7 values from github.com/google/uuid (ADR-0009).
+          - db_type: uuid
+            go_type: github.com/google/uuid.UUID
+          # Not-null timestamps as time.Time rather than pgtype.Timestamptz.
+          - db_type: timestamptz
+            go_type: time.Time

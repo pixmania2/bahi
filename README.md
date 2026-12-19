@@ -10,7 +10,8 @@ Double-entry ledger service with bank reconciliation, in Go on PostgreSQL 16. De
 3. `go run ./cmd/bahi --help` lists the sub-commands (`serve`, `relay`, `verify`, `admin`).
 4. `make up` starts Postgres from `../money-stack-platform` (override with `PLATFORM_DIR=...`).
 5. `make migrate` creates the database roles (`deploy/bootstrap.sql`, needs `psql`) and runs the goose migrations as `bahi_owner`; it is safe to run again.
-6. Copy `.env.example` to `.env` for local settings; `make help` lists every target.
+6. `make generate` regenerates the typed queries in `internal/store/db` from `internal/store/queries/*.sql` with the pinned sqlc; CI fails if the committed code is stale (`make sqlc-check`).
+7. Copy `.env.example` to `.env` for local settings; `make help` lists every target.
 
 ## Tests
 
