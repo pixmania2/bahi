@@ -16,6 +16,9 @@ Double-entry ledger service with bank reconciliation, in Go on PostgreSQL 16. De
    `go run ./cmd/bahi admin create-tenant --name demo` prints the tenant id, then
    `go run ./cmd/bahi admin create-key --tenant <id> --scopes ledger:read,ledger:write --label demo` prints the key once.
    Requests send it as `Authorization: Bearer <key>`. `go run ./cmd/bahi admin revoke-key --key-id <key_id>` revokes it.
+9. `go run ./cmd/bahi serve` starts the HTTP API on `BAHI_HTTP_ADDR` (default `:8081`), connecting as `bahi_app`
+   with `BAHI_APP_DATABASE_URL`; it also needs `BAHI_KEY_PEPPER`. `curl localhost:8081/healthz` (process up) and
+   `curl localhost:8081/readyz` (database reachable). Ctrl-C or SIGTERM shuts it down gracefully. Logs are JSON on stderr.
 
 ## Tests
 
