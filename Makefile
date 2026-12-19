@@ -16,15 +16,19 @@ COMPOSE      := docker compose -f $(PLATFORM_DIR)/docker-compose.yml
 GOLANGCI_LINT_VERSION := v2.16.0
 GOLANGCI_LINT         := $(CURDIR)/bin/golangci-lint-$(GOLANGCI_LINT_VERSION)
 
+# sqlc is pinned here and in .tool-versions and CI. Installed into ./bin too.
+SQLC_VERSION := v1.31.1
+SQLC         := $(CURDIR)/bin/sqlc-$(SQLC_VERSION)
+
 # The Go version from go.mod. golangci-lint must be built with at least this
 # version or it refuses to lint the module.
 GO_VERSION := $(shell awk '/^go /{print $$2}' go.mod)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down test lint vet build migrate demo bench
+.PHONY: help up down test lint vet build generate sqlc-check migrate demo bench
 
 help: ## list the targets
-	@grep -E '^[a-z]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
 
 up: ## start Postgres from PLATFORM_DIR/docker-compose.yml (default ../money-stack-platform)
 	$(COMPOSE) up -d --wait postgres
@@ -43,6 +47,16 @@ vet: ## go vet
 
 lint: $(GOLANGCI_LINT) ## golangci-lint with .golangci.yml
 	$(GOLANGCI_LINT) run
+
+generate: $(SQLC) ## regenerate internal/store/db from internal/store/queries (sqlc)
+	$(SQLC) generate
+
+sqlc-check: $(SQLC) ## fail if the committed sqlc code is out of date (CI runs this)
+	$(SQLC) diff
+
+$(SQLC):
+	GOBIN=$(CURDIR)/bin go install github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION)
+	mv $(CURDIR)/bin/sqlc $@
 
 $(GOLANGCI_LINT):
 	GOTOOLCHAIN=go$(GO_VERSION) GOBIN=$(CURDIR)/bin go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)

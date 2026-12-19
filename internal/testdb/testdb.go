@@ -221,3 +221,28 @@ func Pool(tb testing.TB, role Role) *pgxpool.Pool {
 	pools[role] = p
 	return p
 }
+
+// PoolConfig returns a fresh pool configuration that logs in as role, for a
+// test that needs its own pool settings (for example MaxConns = 1 to get the
+// same physical connection every time). The caller creates the pool with
+// pgxpool.NewWithConfig and must close it.
+//
+// In -short mode PoolConfig skips the calling test.
+func PoolConfig(tb testing.TB, role Role) *pgxpool.Config {
+	tb.Helper()
+	if testing.Short() {
+		tb.Skip("testdb: database tests are skipped in -short mode")
+	}
+	if roleURLs == nil {
+		tb.Fatal("testdb: Start was not called; add `func TestMain(m *testing.M) { os.Exit(testdb.Start(m)) }`")
+	}
+	dsn, ok := roleURLs[role]
+	if !ok {
+		tb.Fatalf("testdb: unknown role %q", role)
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		tb.Fatalf("testdb: parse config for %s: %v", role, err)
+	}
+	return cfg
+}
