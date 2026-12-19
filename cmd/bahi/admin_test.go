@@ -5,6 +5,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -182,6 +183,8 @@ func TestAdminErrors(t *testing.T) {
 		{"no label", env, []string{"create-key", "--tenant", tenant, "--scopes", "ledger:read"}, exitUsage, "--label is required"},
 		{"short pepper", shortPepper, []string{"create-key", "--tenant", tenant, "--scopes", "ledger:read", "--label", "l"}, exitError, "BAHI_KEY_PEPPER"},
 		{"no database URL", noURL, []string{"create-tenant", "--name", "x"}, exitError, "BAHI_ADMIN_DATABASE_URL"},
+		{"bad key id", env, []string{"revoke-key", "--key-id", "bahi_abc"}, exitUsage, "not the key itself"},
+		{"unknown key id", env, []string{"revoke-key", "--key-id", uuid.NewString()}, exitError, "no key with that id"},
 		{"unknown tenant", env, []string{"create-key", "--tenant", uuid.NewString(), "--scopes", "ledger:read", "--label", "l"}, exitError, "no tenant with that id"},
 	}
 	for _, tt := range tests {
@@ -197,5 +200,42 @@ func TestAdminErrors(t *testing.T) {
 				t.Errorf("a key was printed on failure: %q", out)
 			}
 		})
+	}
+}
+
+// revoke-key sets revoked_at; revoking again keeps the first time; the key
+// then fails authentication (the auth package tests the 401 itself).
+func TestAdminRevokeKey(t *testing.T) {
+	env := adminEnv(t)
+	tenant := mustCreateTenant(t, env)
+	code, out, errOut := admin(env, "create-key", "--tenant", tenant.String(), "--scopes", "ledger:read", "--label", "revoke me")
+	if code != exitOK {
+		t.Fatalf("create-key: %s", errOut)
+	}
+	id, _ := parseKeyOutput(t, out)
+
+	revokedAt := func() time.Time {
+		var at *time.Time
+		if err := testdb.Pool(t, testdb.Owner).QueryRow(context.Background(),
+			`select revoked_at from api_keys where id = $1`, id).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		if at == nil {
+			t.Fatal("revoked_at is null")
+		}
+		return *at
+	}
+
+	code, out, errOut = admin(env, "revoke-key", "--key-id", id.String())
+	if code != exitOK || !strings.Contains(out, "revoked_at: ") {
+		t.Fatalf("revoke-key: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	first := revokedAt()
+
+	if code, _, errOut := admin(env, "revoke-key", "--key-id", id.String()); code != exitOK {
+		t.Fatalf("second revoke-key: exit %d: %s", code, errOut)
+	}
+	if again := revokedAt(); !again.Equal(first) {
+		t.Errorf("second revoke changed revoked_at from %v to %v", first, again)
 	}
 }

@@ -15,7 +15,7 @@ Double-entry ledger service with bank reconciliation, in Go on PostgreSQL 16. De
 8. Provision a tenant and an API key (needs `BAHI_ADMIN_DATABASE_URL` and `BAHI_KEY_PEPPER`, e.g. `set -a; . ./.env; set +a`):
    `go run ./cmd/bahi admin create-tenant --name demo` prints the tenant id, then
    `go run ./cmd/bahi admin create-key --tenant <id> --scopes ledger:read,ledger:write --label demo` prints the key once.
-   Requests send it as `Authorization: Bearer <key>`.
+   Requests send it as `Authorization: Bearer <key>`. `go run ./cmd/bahi admin revoke-key --key-id <key_id>` revokes it.
 
 ## Tests
 

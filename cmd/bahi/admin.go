@@ -49,6 +49,8 @@ func runAdmin(args []string, getenv func(string) string, stdout, stderr io.Write
 		return createTenant(args[1:], getenv, stdout, stderr)
 	case "create-key":
 		return createKey(args[1:], getenv, stdout, stderr)
+	case "revoke-key":
+		return revokeKey(args[1:], getenv, stdout, stderr)
 	default:
 		_, _ = fmt.Fprintf(stderr, "bahi admin: unknown sub-command %q\n\n", args[0])
 		adminUsage(stderr)
@@ -60,6 +62,7 @@ func adminUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "Usage:")
 	_, _ = fmt.Fprintln(w, "  bahi admin create-tenant --name <name>")
 	_, _ = fmt.Fprintln(w, "  bahi admin create-key --tenant <tenant id> --scopes <scope,...> --label <label>")
+	_, _ = fmt.Fprintln(w, "  bahi admin revoke-key --key-id <key id>")
 	_, _ = fmt.Fprintln(w)
 	_, _ = fmt.Fprintf(w, "Scopes: %s\n", strings.Join(auth.KnownScopes, ", "))
 	_, _ = fmt.Fprintf(w, "Environment: %s (owner-level database URL); create-key also needs %s.\n",
@@ -158,6 +161,41 @@ func createKey(args []string, getenv func(string) string, stdout, stderr io.Writ
 
 	_, _ = fmt.Fprintf(stdout, "key_id: %s\nkey: %s\n", id, key)
 	_, _ = fmt.Fprintln(stderr, "The key is shown only once and is not stored. Save it now.")
+	return exitOK
+}
+
+// revokeKey revokes a key by its id (the key_id create-key printed). The
+// key stops working on its next request: every request looks the key up,
+// nothing caches it. Revoking twice keeps the first time and succeeds.
+func revokeKey(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("bahi admin revoke-key", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	idArg := fs.String("key-id", "", "key id (from create-key's key_id line)")
+	if err := fs.Parse(args); err != nil {
+		return exitUsage
+	}
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(stderr, "bahi admin revoke-key: unexpected argument %q\n", fs.Arg(0))
+		return exitUsage
+	}
+	id, err := uuid.Parse(*idArg)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "bahi admin revoke-key: --key-id must be a key id (UUID), not the key itself")
+		return exitUsage
+	}
+
+	var row db.RevokeAPIKeyRow
+	err = withAdminDB(getenv, func(ctx context.Context, q *db.Queries) error {
+		row, err = q.RevokeAPIKey(ctx, id)
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fail(stderr, "revoke-key", errors.New("no key with that id"))
+	}
+	if err != nil {
+		return fail(stderr, "revoke-key", err)
+	}
+	_, _ = fmt.Fprintf(stdout, "key_id: %s\nrevoked_at: %s\n", row.ID, row.RevokedAt.Time.UTC().Format(time.RFC3339))
 	return exitOK
 }
 

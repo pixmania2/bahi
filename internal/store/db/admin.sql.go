@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const insertAPIKey = `-- name: InsertAPIKey :one
@@ -72,5 +73,27 @@ func (q *Queries) InsertTenant(ctx context.Context, arg InsertTenantParams) (Ten
 	row := q.db.QueryRow(ctx, insertTenant, arg.ID, arg.Name)
 	var i Tenant
 	err := row.Scan(&i.ID, &i.Name, &i.CreatedAt)
+	return i, err
+}
+
+const revokeAPIKey = `-- name: RevokeAPIKey :one
+UPDATE api_keys
+SET revoked_at = coalesce(revoked_at, now())
+WHERE id = $1
+RETURNING id, tenant_id, revoked_at
+`
+
+type RevokeAPIKeyRow struct {
+	ID        uuid.UUID
+	TenantID  uuid.UUID
+	RevokedAt pgtype.Timestamptz
+}
+
+// RevokeAPIKey marks a key revoked. Revoking an already revoked key keeps
+// the first revocation time, so running the command twice is harmless.
+func (q *Queries) RevokeAPIKey(ctx context.Context, id uuid.UUID) (RevokeAPIKeyRow, error) {
+	row := q.db.QueryRow(ctx, revokeAPIKey, id)
+	var i RevokeAPIKeyRow
+	err := row.Scan(&i.ID, &i.TenantID, &i.RevokedAt)
 	return i, err
 }
