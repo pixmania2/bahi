@@ -246,3 +246,22 @@ func PoolConfig(tb testing.TB, role Role) *pgxpool.Config {
 	}
 	return cfg
 }
+
+// URL returns a connection string that logs in as role, for code under test
+// that opens its own connection (for example `bahi admin`).
+//
+// In -short mode URL skips the calling test.
+func URL(tb testing.TB, role Role) string {
+	tb.Helper()
+	if testing.Short() {
+		tb.Skip("testdb: database tests are skipped in -short mode")
+	}
+	if roleURLs == nil {
+		tb.Fatal("testdb: Start was not called; add `func TestMain(m *testing.M) { os.Exit(testdb.Start(m)) }`")
+	}
+	dsn, ok := roleURLs[role]
+	if !ok {
+		tb.Fatalf("testdb: unknown role %q", role)
+	}
+	return dsn
+}

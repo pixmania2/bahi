@@ -31,6 +31,11 @@ var allowedPoolCalls = map[string][]string{
 	"internal/store/store.go": {
 		"tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})",
 	},
+	// The API key lookup runs before the tenant is known (W2-01). api_keys
+	// has no RLS and bahi_app may only SELECT it.
+	"internal/store/apikeys.go": {
+		"k, err := db.New(s.pool).APIKeyByHash(ctx, keyHash)",
+	},
 }
 
 // exemptDirs are not application code: the test harness creates tenants as
