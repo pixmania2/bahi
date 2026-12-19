@@ -12,6 +12,10 @@ Double-entry ledger service with bank reconciliation, in Go on PostgreSQL 16. De
 5. `make migrate` creates the database roles (`deploy/bootstrap.sql`, needs `psql`) and runs the goose migrations as `bahi_owner`; it is safe to run again.
 6. `make generate` regenerates the typed queries in `internal/store/db` from `internal/store/queries/*.sql` with the pinned sqlc; CI fails if the committed code is stale (`make sqlc-check`).
 7. Copy `.env.example` to `.env` for local settings; `make help` lists every target.
+8. Provision a tenant and an API key (needs `BAHI_ADMIN_DATABASE_URL` and `BAHI_KEY_PEPPER`, e.g. `set -a; . ./.env; set +a`):
+   `go run ./cmd/bahi admin create-tenant --name demo` prints the tenant id, then
+   `go run ./cmd/bahi admin create-key --tenant <id> --scopes ledger:read,ledger:write --label demo` prints the key once.
+   Requests send it as `Authorization: Bearer <key>`.
 
 ## Tests
 

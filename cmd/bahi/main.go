@@ -1,7 +1,6 @@
 // Command bahi is the single Bahi binary. Each run mode is a sub-command
-// (design §5): serve, relay, verify and admin. In this skeleton every mode
-// except help and version prints "not implemented" and exits 1; later issues
-// fill them in.
+// (design §5): serve, relay, verify and admin. A mode that is not built yet
+// prints "not implemented" and exits 1; later issues fill them in.
 package main
 
 import (
@@ -29,6 +28,8 @@ type command struct {
 	name    string
 	summary string
 	issue   string // backlog issue or milestone that implements it
+	// run is the implementation; nil means "not implemented yet".
+	run func(args []string, getenv func(string) string, stdout, stderr io.Writer) int
 }
 
 // commands lists the run modes in the order --help shows them.
@@ -36,17 +37,18 @@ var commands = []command{
 	{name: "serve", summary: "run the HTTP API", issue: "W2-02"},
 	{name: "relay", summary: "publish outbox rows to the event bus", issue: "milestone M2"},
 	{name: "verify", summary: "run the ledger invariant checks (read-only)", issue: "W4-03"},
-	{name: "admin", summary: "operator tasks such as tenant and API key provisioning", issue: "W2-01"},
+	{name: "admin", summary: "create tenants and API keys", issue: "W2-01", run: runAdmin},
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
 }
 
 // run holds all of main's logic so tests can call it with their own
-// arguments and output buffers and check the exit code, without starting a
-// process. main only wires it to the real os.Args, stdout, stderr and exit.
-func run(args []string, stdout, stderr io.Writer) int {
+// arguments, environment and output buffers and check the exit code, without
+// starting a process. main only wires it to the real os.Args, os.Getenv,
+// stdout, stderr and exit.
+func run(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		usage(stderr)
 		return exitUsage
@@ -62,6 +64,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	default:
 		for _, c := range commands {
 			if c.name == name {
+				if c.run != nil {
+					return c.run(args[1:], getenv, stdout, stderr)
+				}
 				_, _ = fmt.Fprintf(stderr, "bahi %s: not implemented (see %s)\n", c.name, c.issue)
 				return exitError
 			}
