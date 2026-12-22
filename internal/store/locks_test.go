@@ -25,7 +25,7 @@ var balanceWrite = regexp.MustCompile(
 
 // balanceCall matches a call of a generated query that does so, or that
 // takes the ledger lock.
-var balanceCall = regexp.MustCompile(`\.(LockBalances|UpdateBalances|LockLedgerShared)\(`)
+var balanceCall = regexp.MustCompile(`\.(LockBalances|UpdateBalances|LockLedgerShared|LockLedgerExclusive)\(`)
 
 // W3-01 definition of done: only locks.go locks or updates balance rows. The
 // SQL lives in queries/locks.sql, sqlc turns it into db/locks.sql.go, and only

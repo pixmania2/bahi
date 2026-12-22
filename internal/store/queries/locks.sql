@@ -13,6 +13,16 @@ SELECT pg_advisory_xact_lock_shared(@class::integer, @ledger_hash::integer)
 FROM ledgers
 WHERE id = @ledger_id;
 
+-- LockLedgerExclusive takes the same lock exclusively, for a close: it waits
+-- until every posting that holds the lock has ended, and postings that ask for
+-- it from then on wait for the close. It returns the number of ledgers found,
+-- like LockLedgerShared.
+--
+-- name: LockLedgerExclusive :execrows
+SELECT pg_advisory_xact_lock(@class::integer, @ledger_hash::integer)
+FROM ledgers
+WHERE id = @ledger_id;
+
 -- LockBalances locks the balance rows in ascending account_id order and
 -- returns them. PostgreSQL sorts first and locks each row as it returns it,
 -- so every transaction takes the locks in the same order and two of them can

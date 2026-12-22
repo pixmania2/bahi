@@ -175,7 +175,7 @@ func (req *createEntryRequest) validate() (ledger.EntryInput, fieldErrors) {
 	if in.Kind != ledger.KindPost && in.Kind != ledger.KindPending {
 		errs.add("/mode", "must be post or pending")
 	}
-	in.EffectiveDate = bodyDate(req.EffectiveDate, &errs)
+	in.EffectiveDate = bodyDate("/effective_date", req.EffectiveDate, &errs)
 	checkDescription(req.Description, &errs)
 	if ref := req.ExternalRef; ref != nil {
 		if !externalSystem.MatchString(ref.System) {
@@ -198,11 +198,11 @@ func (req *createEntryRequest) validate() (ledger.EntryInput, fieldErrors) {
 	return in, errs
 }
 
-// bodyDate reads the effective_date member.
-func bodyDate(s string, errs *fieldErrors) ledger.Date {
+// bodyDate reads the required date member that pointer names.
+func bodyDate(pointer, s string, errs *fieldErrors) ledger.Date {
 	date, err := ledger.ParseDate(s)
 	if err != nil {
-		errs.add("/effective_date", "must be a calendar date in the form YYYY-MM-DD")
+		errs.add(pointer, "must be a calendar date in the form YYYY-MM-DD")
 	}
 	return date
 }
@@ -277,6 +277,8 @@ func businessProblem(err error) (p problem.Problem, detail string, ext map[strin
 		resolved   ledger.ErrAlreadyResolved
 		notRev     ledger.ErrNotReversible
 		reversed   ledger.ErrAlreadyReversed
+		notForward *store.CloseNotForwardError
+		inFuture   *store.CloseInFutureError
 	)
 	switch {
 	case errors.As(err, &invalid):
@@ -314,6 +316,14 @@ func businessProblem(err error) (p problem.Problem, detail string, ext map[strin
 	case errors.As(err, &reversed):
 		return problem.AlreadyReversed, "The entry was already reversed.",
 			map[string]any{"reversed_by": reversed.ReversedBy.String()}, true
+	case errors.As(err, &notForward):
+		return problem.CloseNotForward, "The ledger is already closed through " + notForward.ClosedThrough.String() +
+				". A close must be for a later date.",
+			map[string]any{"closed_through": notForward.ClosedThrough.String()}, true
+	case errors.As(err, &inFuture):
+		return problem.CloseInFuture, "A ledger can be closed through today (" + inFuture.Today.String() +
+				" in Asia/Kolkata) at the latest.",
+			map[string]any{"today": inFuture.Today.String()}, true
 	}
 	return problem.Problem{}, "", nil, false
 }

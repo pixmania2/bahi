@@ -29,10 +29,12 @@ func Routes(st *store.Store, log *slog.Logger) func(chi.Router) {
 	return func(v1 chi.Router) {
 		read := v1.With(auth.RequireScope(auth.ScopeLedgerRead, log))
 		write := v1.With(auth.RequireScope(auth.ScopeLedgerWrite, log))
+		closing := v1.With(auth.RequireScope(auth.ScopeLedgerClose, log))
 
 		write.Post("/assets", h.createAsset)
 		write.Post("/ledgers", h.createLedger)
 		read.Get("/ledgers/{ledger_id}", h.getLedger)
+		closing.Post("/ledgers/{ledger_id}/close", h.closePeriod)
 		write.Post("/accounts", h.createAccounts)
 		read.Get("/accounts/{account_id}", h.getAccount)
 		read.Get("/accounts/{account_id}/balance", h.getBalance)

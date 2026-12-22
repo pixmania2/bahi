@@ -16,7 +16,8 @@ import (
 // This file is the only place that takes the ledger lock and that locks or
 // updates balance rows (ADR-0001, ADR-0011). Deadlocks are impossible only
 // while every write path takes its locks here and in this order: first
-// lockLedger, then lockBalances once with all the accounts it needs.
+// lockLedger, then lockBalances once with all the accounts it needs. A close
+// takes only lockLedgerExclusive.
 
 // ledgerLockClass is the first half of the ledger's advisory lock key. It
 // keeps these locks apart from any other use of advisory locks. The value is
@@ -46,6 +47,17 @@ func lockLedger(ctx context.Context, q *db.Queries, id uuid.UUID) (bool, error) 
 		Class: ledgerLockClass, LedgerHash: ledgerLockKey(id), LedgerID: id,
 	})
 	return n == 1, wrap("lock ledger", err)
+}
+
+// lockLedgerExclusive takes the same lock for a close. Once it returns, every
+// posting that held the lock has committed or rolled back, and every later one
+// waits until this transaction ends (ADR-0011). It reports false, without
+// taking a lock, if the tenant has no such ledger.
+func lockLedgerExclusive(ctx context.Context, q *db.Queries, id uuid.UUID) (bool, error) {
+	n, err := q.LockLedgerExclusive(ctx, db.LockLedgerExclusiveParams{
+		Class: ledgerLockClass, LedgerHash: ledgerLockKey(id), LedgerID: id,
+	})
+	return n == 1, wrap("lock ledger exclusively", err)
 }
 
 // lockBalances locks the balance rows of the accounts, in ascending account

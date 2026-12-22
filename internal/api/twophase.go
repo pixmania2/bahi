@@ -31,12 +31,12 @@ func (h *handlers) commitEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var errs fieldErrors
-	date := bodyDate(req.EffectiveDate, &errs)
+	date := bodyDate("/effective_date", req.EffectiveDate, &errs)
 	checkDescription(req.Description, &errs)
 	if errs.reject(w, r) {
 		return
 	}
-	h.actOnEntry(w, r, "commit entry", req, func(ctx context.Context, m store.Idempotency, pending uuid.UUID) (store.Response, error) {
+	h.actOn(w, r, "entry_id", "commit entry", req, func(ctx context.Context, m store.Idempotency, pending uuid.UUID) (store.Response, error) {
 		in := store.ResolveInput{Pending: pending, EffectiveDate: date, Description: req.Description}
 		in.CreatedBy, in.Traceparent = origin(ctx)
 		return h.store.CommitEntry(ctx, m, in, entryRenderer(ctx))
@@ -54,24 +54,25 @@ func (h *handlers) voidEntry(w http.ResponseWriter, r *http.Request) {
 	if errs.reject(w, r) {
 		return
 	}
-	h.actOnEntry(w, r, "void entry", req, func(ctx context.Context, m store.Idempotency, pending uuid.UUID) (store.Response, error) {
+	h.actOn(w, r, "entry_id", "void entry", req, func(ctx context.Context, m store.Idempotency, pending uuid.UUID) (store.Response, error) {
 		in := store.ResolveInput{Pending: pending, Description: req.Description}
 		in.CreatedBy, in.Traceparent = origin(ctx)
 		return h.store.VoidEntry(ctx, m, in, entryRenderer(ctx))
 	})
 }
 
-// actOnEntry is what the actions on an existing entry share once the body is
-// valid: work out the tenant, the entry and the idempotency key, call run,
-// and write its outcome. canonical is what the idempotency hash covers.
-func (h *handlers) actOnEntry(w http.ResponseWriter, r *http.Request, op string, canonical any,
-	run func(ctx context.Context, m store.Idempotency, entry uuid.UUID) (store.Response, error),
+// actOn is what the actions on an existing entry or ledger share once the body
+// is valid: work out the tenant, the id in the path (param) and the
+// idempotency key, call run, and write its outcome. canonical is what the
+// idempotency hash covers.
+func (h *handlers) actOn(w http.ResponseWriter, r *http.Request, param, op string, canonical any,
+	run func(ctx context.Context, m store.Idempotency, id uuid.UUID) (store.Response, error),
 ) {
 	tenant, ok := h.tenant(w, r)
 	if !ok {
 		return
 	}
-	id, ok := parseUUID(chi.URLParam(r, "entry_id"))
+	id, ok := parseUUID(chi.URLParam(r, param))
 	if !ok { // cannot name anything, see getByID
 		problem.Write(w, r, problem.NotFound, notFoundDetail, nil)
 		return

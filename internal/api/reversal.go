@@ -24,12 +24,12 @@ func (h *handlers) reverseEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var errs fieldErrors
-	date := bodyDate(req.EffectiveDate, &errs)
+	date := bodyDate("/effective_date", req.EffectiveDate, &errs)
 	checkDescription(req.Description, &errs)
 	if errs.reject(w, r) {
 		return
 	}
-	h.actOnEntry(w, r, "reverse entry", req, func(ctx context.Context, m store.Idempotency, original uuid.UUID) (store.Response, error) {
+	h.actOn(w, r, "entry_id", "reverse entry", req, func(ctx context.Context, m store.Idempotency, original uuid.UUID) (store.Response, error) {
 		in := store.ReverseInput{Original: original, EffectiveDate: date, Description: req.Description}
 		in.CreatedBy, in.Traceparent = origin(ctx)
 		return h.store.ReverseEntry(ctx, m, in, entryRenderer(ctx))

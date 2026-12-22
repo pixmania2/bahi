@@ -348,3 +348,12 @@ func toDate(d ledger.Date) pgtype.Date {
 func fromDate(d pgtype.Date) (ledger.Date, error) {
 	return ledger.ParseDate(d.Time.Format(time.DateOnly))
 }
+
+// optionalDate is fromDate for a column that may be NULL, which becomes the
+// zero Date.
+func optionalDate(d pgtype.Date) (ledger.Date, error) {
+	if !d.Valid {
+		return ledger.Date{}, nil
+	}
+	return fromDate(d)
+}

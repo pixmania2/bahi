@@ -407,8 +407,9 @@ line of defence after purge.
 - The two are unrelated by design. When the caller runs on a simulated clock, an entry created now may be
   dated weeks away in either direction. The only date rule Bahi enforces is: `effective_date` must be later
   than the ledger's close watermark (open question Q9 on a future-date guard).
-- The one place Bahi converts an instant to a business date is the default "today" shown by tooling and the
-  demo. That conversion uses a named location loaded with embedded tzdata, never a fixed `+05:30` offset.
+- Bahi converts an instant to a business date in two places only: to refuse a close later than today
+  (`close-in-future`), and for the default "today" shown by tooling and the demo. That conversion
+  uses a named location loaded with embedded tzdata, never a fixed `+05:30` offset.
 
 ### 7.3 Errors
 
@@ -452,7 +453,7 @@ CloudEvents 1.0 JSON, one topic `ledger.entries.v1`, partition key = `ledger_id`
 | `ledger.entry.posted.v1` | A `post` or `commit` entry commits | entry header, lines (account id and code, asset, direction, amount), `reverses_entry_id`, `resolves_entry_id`, per-account balance `version` after the entry |
 | `ledger.entry.pending.v1` | A `pending` entry commits | same shape, pending lines |
 | `ledger.entry.voided.v1` | A `void` entry commits | entry header, `resolves_entry_id`, per-account `version` |
-| `ledger.period.closed.v1` | The watermark moves | `ledger_id`, `closed_through` |
+| `ledger.period.closed.v1` | The watermark moves | `ledger_id`, `closed_through`, `previous_closed_through`, `closed_at` |
 
 Delivery is at-least-once; consumers dedupe on the event `id`. **Ordering guarantee:** events that touch the
 same account are published in the order their transactions committed. Events for unrelated accounts may
@@ -551,9 +552,9 @@ would break it; that is the documented scaling limit of this design.
   check again that no entry reverses it, then post an entry with each line's direction flipped and
   `reverses_entry_id` set. The unique index on `reverses_entry_id` is the backstop. The reversal obeys limit
   flags like any other entry (open question Q4).
-- **Close.** Take the ledger lock exclusively, check `closed_through` is later than the current watermark,
-  insert a `period_closes` row and an outbox event. Postings take the same lock in shared mode, so a close
-  waits for in-flight postings and every later posting sees the new watermark (ADR-0011). Open pending
+- **Close.** Take the ledger lock exclusively, then read the watermark and the clock. Check `closed_through` is
+  later than the current watermark and not later than today in Asia/Kolkata, insert a `period_closes` row and an
+  outbox event. Postings take the same lock in shared mode, so a close waits for in-flight postings and every later posting sees the new watermark (ADR-0011). Open pending
   entries do not block a close: they are reservations, not book entries, and their commit must be dated in
   an open period.
 

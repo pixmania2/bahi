@@ -54,6 +54,30 @@ func (q *Queries) LockBalances(ctx context.Context, accountIds []uuid.UUID) ([]A
 	return items, nil
 }
 
+const lockLedgerExclusive = `-- name: LockLedgerExclusive :execrows
+SELECT pg_advisory_xact_lock($1::integer, $2::integer)
+FROM ledgers
+WHERE id = $3
+`
+
+type LockLedgerExclusiveParams struct {
+	Class      int32
+	LedgerHash int32
+	LedgerID   uuid.UUID
+}
+
+// LockLedgerExclusive takes the same lock exclusively, for a close: it waits
+// until every posting that holds the lock has ended, and postings that ask for
+// it from then on wait for the close. It returns the number of ledgers found,
+// like LockLedgerShared.
+func (q *Queries) LockLedgerExclusive(ctx context.Context, arg LockLedgerExclusiveParams) (int64, error) {
+	result, err := q.db.Exec(ctx, lockLedgerExclusive, arg.Class, arg.LedgerHash, arg.LedgerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const lockLedgerShared = `-- name: LockLedgerShared :execrows
 
 SELECT pg_advisory_xact_lock_shared($1::integer, $2::integer)

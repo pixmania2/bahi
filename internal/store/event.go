@@ -18,6 +18,8 @@ import (
 
 const eventTopic = "ledger.entries.v1"
 
+const periodClosedType = "ledger.period.closed.v1"
+
 // eventTypes gives the event that announces an entry of each kind.
 var eventTypes = map[ledger.Kind]string{
 	ledger.KindPost:    "ledger.entry.posted.v1",
@@ -28,18 +30,18 @@ var eventTypes = map[ledger.Kind]string{
 
 // cloudEvent is the CloudEvents 1.0 envelope (envelope.schema.json).
 type cloudEvent struct {
-	SpecVersion     string     `json:"specversion"`
-	ID              uuid.UUID  `json:"id"`
-	Source          string     `json:"source"`
-	Type            string     `json:"type"`
-	Subject         string     `json:"subject"`
-	Time            time.Time  `json:"time"`
-	DataContentType string     `json:"datacontenttype"`
-	DataSchema      string     `json:"dataschema"`
-	PartitionKey    string     `json:"partitionkey"`
-	TenantID        uuid.UUID  `json:"tenantid"`
-	Traceparent     string     `json:"traceparent,omitempty"`
-	Data            entryEvent `json:"data"`
+	SpecVersion     string    `json:"specversion"`
+	ID              uuid.UUID `json:"id"`
+	Source          string    `json:"source"`
+	Type            string    `json:"type"`
+	Subject         string    `json:"subject"`
+	Time            time.Time `json:"time"`
+	DataContentType string    `json:"datacontenttype"`
+	DataSchema      string    `json:"dataschema"`
+	PartitionKey    string    `json:"partitionkey"`
+	TenantID        uuid.UUID `json:"tenantid"`
+	Traceparent     string    `json:"traceparent,omitempty"`
+	Data            any       `json:"data"` // entryEvent or closeEvent
 }
 
 // entryEvent is the data of all the types in eventTypes. A voided event has
@@ -56,6 +58,14 @@ type entryEvent struct {
 	CreatedAt       time.Time        `json:"created_at"`
 	Lines           []eventLine      `json:"lines,omitempty"`
 	Accounts        []accountVersion `json:"accounts"`
+}
+
+// closeEvent is the data of ledger.period.closed.v1.
+type closeEvent struct {
+	LedgerID              string    `json:"ledger_id"`
+	ClosedThrough         string    `json:"closed_through"`
+	PreviousClosedThrough *string   `json:"previous_closed_through"`
+	ClosedAt              time.Time `json:"closed_at"`
 }
 
 type eventRef struct {
@@ -83,17 +93,37 @@ type accountVersion struct {
 func insertEntryEvent(ctx context.Context, q *db.Queries, tenant uuid.UUID, e Entry, moved []ledger.Line,
 	balances map[ledger.AccountID]ledger.Balance, traceparent string,
 ) error {
+	return insertEvent(ctx, q, tenant, uuid.UUID(e.LedgerID), eventTypes[e.Kind], e.ID.String(), e.CreatedAt,
+		newEntryEvent(e, moved, balances), traceparent)
+}
+
+// insertCloseEvent writes the outbox row of a close. The caller holds the
+// ledger lock exclusively, so no entry of this ledger can draw its seq in
+// between: consumers see the close after every entry that was committed before
+// it and ahead of every later one.
+func insertCloseEvent(ctx context.Context, q *db.Queries, tenant uuid.UUID, c PeriodClose, traceparent string) error {
+	data := closeEvent{LedgerID: c.LedgerID.String(), ClosedThrough: c.ClosedThrough.String(), ClosedAt: c.ClosedAt}
+	if !c.Previous.IsZero() {
+		previous := c.Previous.String()
+		data.PreviousClosedThrough = &previous
+	}
+	return insertEvent(ctx, q, tenant, c.LedgerID, periodClosedType, c.LedgerID.String(), c.ClosedAt, data, traceparent)
+}
+
+// insertEvent wraps data in the envelope and writes the outbox row.
+func insertEvent(ctx context.Context, q *db.Queries, tenant, ledgerID uuid.UUID, typ, subject string, at time.Time,
+	data any, traceparent string,
+) error {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return fmt.Errorf("store: new event id: %w", err)
 	}
-	typ := eventTypes[e.Kind]
 	ev := cloudEvent{
-		SpecVersion: "1.0", ID: id, Source: "urn:bahi:ledger:" + e.LedgerID.String(),
-		Type: typ, Subject: e.ID.String(), Time: e.CreatedAt,
+		SpecVersion: "1.0", ID: id, Source: "urn:bahi:ledger:" + ledgerID.String(),
+		Type: typ, Subject: subject, Time: at,
 		DataContentType: "application/json", DataSchema: "urn:bahi:schema:" + typ,
-		PartitionKey: e.LedgerID.String(), TenantID: tenant, Traceparent: traceparent,
-		Data: newEntryEvent(e, moved, balances),
+		PartitionKey: ledgerID.String(), TenantID: tenant, Traceparent: traceparent,
+		Data: data,
 	}
 	payload, err := json.Marshal(ev)
 	if err != nil {
