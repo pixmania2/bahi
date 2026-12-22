@@ -1,7 +1,7 @@
 # Spec W3-01: posting steps and lock order
 
 - **Status:** Approved by the owner 2026-12-18 (drafted by Claude, handbook D15). T1 and T2 accepted as proposed;
-  T3 and T4 decided 2026-12-22 while W3-01 was built, T5 the same day for W3-03.
+  T3 and T4 decided 2026-12-22 while W3-01 was built, T5 and T6 the same day for W3-03.
 - **Implements:** ADR-0001 (lock first, ascending order), ADR-0003 option B (claim and lease), ADR-0004 (outbox
   after locks), ADR-0009 (UUIDv7 via `github.com/google/uuid`), ADR-0011 (advisory lock, watermark); domain rules
   from `W2-05-domain-rules.md`.
@@ -44,3 +44,4 @@
 | T3 | An entry is sent again with a new key and the same external reference, and by now it would also break a limit or fall in a closed period. Which answer? *(2026-12-22)* | `duplicate-external-ref`, checked first in P3. The unique index still decides when two arrive at the same moment |
 | T4 | What does an attempt answer when a retry took over its key (P9, zero rows)? *(2026-12-22)* | `409 idempotency-key-in-progress`; the client retries later with the same key |
 | T5 | A pending entry that is already resolved is committed again (new key), dated in a period that is closed by now. Which answer? *(2026-12-22, W3-03)* | `already-resolved`, checked in P3 before the watermark, and again after P5, where the answer is final |
+| T6 | May a pending entry be voided when its own date, which the void copies (W2-05 C4), is in a closed period by now? *(2026-12-22, W3-03)* | Yes. A void does not check the watermark: it has no lines, so no posted figure changes |

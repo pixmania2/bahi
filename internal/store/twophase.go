@@ -84,7 +84,8 @@ func resolve(ctx context.Context, q *db.Queries, tenant uuid.UUID, kind ledger.K
 		createdAt, err = checkOpen(ctx, q, ledgerID, in.EffectiveDate)
 	} else {
 		// A void carries the pending entry's date (C4), which may be in a
-		// closed period by now. It has no lines, so it changes nothing there.
+		// closed period by now. It has no lines, so it changes nothing there
+		// (spec W3-01, T6).
 		createdAt, err = readClock(ctx, q, ledgerID)
 	}
 	if err != nil {
