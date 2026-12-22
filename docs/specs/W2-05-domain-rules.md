@@ -38,7 +38,7 @@ Output: the new rows, or an error. `Apply` changes nothing on error.
 | A5 | After applying, for each touched account with `limit_debits`: `debits_posted + debits_pending ≤ credits_posted`. With `limit_credits`, the mirror image. Pending counts on the limited side, so a reservation cannot overdraw either. | `limit-exceeded` + `account_id`, first `line_no` on that account |
 | A6 | A5 is **not re-checked for `commit` and `void`.** Proof: a commit moves an amount from pending to posted on the same side, so the limited side's left-hand total is unchanged, and the other side's posted total can only grow; a void only shrinks a left-hand total. The database `CHECK` still guards both. | n/a |
 | A7 | A **closed** account rejects `post`, `pending`, `commit` and reversal lines. `void` is allowed on a closed account, because it only releases a reservation. *(Proposal; see S2. Closing accounts is outside M1, so this is unreachable until then.)* | `account-closed` + `account_id` |
-| A8 | All arithmetic is checked. An overflow, or a pending total that would go below zero, is a bug, never a client error. | `internal` (and a log line) |
+| A8 | All arithmetic is checked. An account total that would go past `int64` rejects the entry, because valid amounts can add up to that *(owner decision, 2026-12-22)*. A pending total that would go below zero is a bug, never a client error. | `invalid-entry` for a total past `int64`; `internal` (and a log line) for the bug |
 | A9 | Each touched account's `version` increases by exactly 1 per entry, however many lines touch it. | n/a |
 | A10 | Posted totals never decrease (invariant 11): only A3 and A4 ever subtract, and only from pending totals. | `internal` |
 

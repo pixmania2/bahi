@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/pixmania2/bahi/internal/money"
@@ -30,7 +31,9 @@ type Balance struct {
 // always a mistake and gives ErrInternal.
 //
 // If an entry breaks several rules, a closed account is reported before a
-// limit, and within each rule the account that comes first in the lines.
+// limit, and within each rule the account that comes first in the lines. A
+// total that no longer fits in an int64 is ErrInvalidEntry, found before
+// limits are checked.
 func Apply(kind Kind, lines []Line, balances map[AccountID]Balance) (map[AccountID]Balance, error) {
 	if len(lines) == 0 {
 		return nil, ErrInternal{Reason: "apply: no lines"}
@@ -60,8 +63,12 @@ func Apply(kind Kind, lines []Line, balances map[AccountID]Balance) (map[Account
 
 	for _, l := range lines {
 		b := out[l.AccountID] // a copy: Balance is a struct, not a pointer
-		if err := b.move(kind, l); err != nil {
-			return nil, ErrInternal{fmt.Sprintf("apply: %s, line %d", kind, l.LineNo), err} // A8
+		err := b.move(kind, l)
+		switch {
+		case errors.Is(err, money.ErrOverflow): // A8: valid amounts can add up to this
+			return nil, ErrInvalidEntry{fmt.Sprintf("line %d takes an account total past the largest amount allowed", l.LineNo)}
+		case err != nil: // A8, A10: only a bug gets here
+			return nil, ErrInternal{fmt.Sprintf("apply: %s, line %d", kind, l.LineNo), err}
 		}
 		out[l.AccountID] = b
 	}

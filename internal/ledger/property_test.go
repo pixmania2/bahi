@@ -199,8 +199,8 @@ func TestReverseProperty(t *testing.T) {
 			// Doubling huge totals can overflow. Limits cannot fail: the
 			// reversal returns each account to a net balance that was
 			// allowed, and genBalance's pending totals did not move.
-			var internal ErrInternal
-			if !errors.As(err, &internal) {
+			var tooLarge ErrInvalidEntry
+			if !errors.As(err, &tooLarge) {
 				t.Fatalf("reversal refused: %v", err)
 			}
 			return

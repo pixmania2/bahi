@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"reflect"
@@ -15,6 +16,9 @@ func TestApply(t *testing.T) {
 	// Debit a 30, credit b 30.
 	simple := []Line{{1, a, "INR", Debit, 30}, {2, b, "INR", Credit, 30}}
 	type rows = map[AccountID]Balance
+	tooLarge := func(line int) error {
+		return ErrInvalidEntry{fmt.Sprintf("line %d takes an account total past the largest amount allowed", line)}
+	}
 
 	tests := []struct {
 		name  string
@@ -80,6 +84,16 @@ func TestApply(t *testing.T) {
 		{"A7 closed is reported before a limit", KindPost, simple,
 			rows{a: {LimitDebits: true}, b: {Closed: true}}, nil, ErrAccountClosed{b}},
 
+		{"A8 posted total reaches the largest int64", KindPost, simple,
+			rows{a: {DebitsPosted: math.MaxInt64 - 30}, b: {}},
+			rows{a: {DebitsPosted: math.MaxInt64, Version: 1}, b: {CreditsPosted: 30, Version: 1}}, nil},
+		{"A8 posted total overflows", KindPost, simple,
+			rows{a: {DebitsPosted: math.MaxInt64 - 29}, b: {}}, nil, tooLarge(1)},
+		{"A8 pending total overflows", KindPending, simple,
+			rows{a: {}, b: {CreditsPending: math.MaxInt64 - 29}}, nil, tooLarge(2)},
+		{"A8 commit overflows the posted total", KindCommit, simple,
+			rows{a: {DebitsPending: 30, DebitsPosted: math.MaxInt64}, b: {CreditsPending: 30}}, nil, tooLarge(1)},
+
 		{"A9 one version step however many lines", KindPost,
 			[]Line{{1, a, "INR", Debit, 10}, {2, a, "INR", Debit, 20}, {3, b, "INR", Credit, 30}},
 			rows{a: {Version: 7}, b: {}, acct(3): {Version: 4}}, // account 3 is not touched
@@ -112,9 +126,6 @@ func TestApplyInternal(t *testing.T) {
 		a     Balance
 		cause error // nil means any
 	}{
-		{"A8 posted total overflows", KindPost, lines(debit), Balance{DebitsPosted: math.MaxInt64 - 29}, money.ErrOverflow},
-		{"A8 pending total overflows", KindPending, lines(debit), Balance{DebitsPending: math.MaxInt64 - 29}, money.ErrOverflow},
-		{"A8 commit overflows posted", KindCommit, lines(debit), Balance{DebitsPending: 30, DebitsPosted: math.MaxInt64}, money.ErrOverflow},
 		{"A8 commit of more than is pending", KindCommit, lines(debit), Balance{DebitsPending: 29}, money.ErrNegative},
 		{"A8 void of more than is pending", KindVoid, lines(debit), Balance{DebitsPending: 29}, money.ErrNegative},
 		{"A8 version overflows", KindPost, lines(debit), Balance{Version: math.MaxInt64}, money.ErrOverflow},
