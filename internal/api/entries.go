@@ -1,0 +1,326 @@
+package api
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+
+	"github.com/pixmania2/bahi/internal/api/auth"
+	"github.com/pixmania2/bahi/internal/api/decode"
+	"github.com/pixmania2/bahi/internal/api/problem"
+	"github.com/pixmania2/bahi/internal/api/reqinfo"
+	"github.com/pixmania2/bahi/internal/ledger"
+	"github.com/pixmania2/bahi/internal/money"
+	"github.com/pixmania2/bahi/internal/store"
+)
+
+// Limits from the contract (CreateEntryRequest, ExternalRef).
+const (
+	maxDescriptionLen = 500
+	maxExternalIDLen  = 255
+)
+
+// externalSystem is the contract's pattern for ExternalRef.system.
+var externalSystem = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+// createEntryRequest is the contract's CreateEntryRequest. After validate it
+// is also the canonical request that the idempotency hash covers, so adding,
+// renaming or reordering members changes the hash of every request.
+type createEntryRequest struct {
+	LedgerID      string       `json:"ledger_id"`
+	Mode          string       `json:"mode"`
+	EffectiveDate string       `json:"effective_date"`
+	Description   string       `json:"description"`
+	ExternalRef   *externalRef `json:"external_ref"`
+	Lines         []entryLine  `json:"lines"`
+}
+
+// externalRef is the contract's ExternalRef.
+type externalRef struct {
+	System string `json:"system"`
+	ID     string `json:"id"`
+}
+
+// entryLine is the contract's EntryLineInput. The account members are
+// pointers so that an absent one and an empty one differ.
+type entryLine struct {
+	AccountID   *string       `json:"account_id"`
+	AccountCode *string       `json:"account_code"`
+	Direction   string        `json:"direction"`
+	AmountMinor decode.Amount `json:"amount_minor"`
+}
+
+// entryResponse is the contract's Entry. Pointers are the members that may
+// be null.
+type entryResponse struct {
+	ID              string              `json:"id"`
+	LedgerID        string              `json:"ledger_id"`
+	Kind            string              `json:"kind"`
+	Status          string              `json:"status"`
+	EffectiveDate   string              `json:"effective_date"`
+	Description     *string             `json:"description"`
+	ExternalRef     *externalRef        `json:"external_ref"`
+	Lines           []entryLineResponse `json:"lines"`
+	ReversesEntryID *string             `json:"reverses_entry_id"`
+	ReversedBy      *string             `json:"reversed_by"`
+	ResolvesEntryID *string             `json:"resolves_entry_id"`
+	ResolvedBy      *string             `json:"resolved_by"`
+	ContentHash     string              `json:"content_hash"`
+	CreatedAt       time.Time           `json:"created_at"`
+}
+
+// entryLineResponse is the contract's EntryLine.
+type entryLineResponse struct {
+	LineNo      int           `json:"line_no"`
+	AccountID   string        `json:"account_id"`
+	AccountCode string        `json:"account_code"`
+	Asset       string        `json:"asset"`
+	Direction   string        `json:"direction"`
+	AmountMinor decode.Amount `json:"amount_minor"`
+	Book        string        `json:"book"`
+}
+
+// directions maps the contract's names to the ledger's.
+var directions = map[string]ledger.Direction{"debit": ledger.Debit, "credit": ledger.Credit}
+
+// createEntry handles POST /v1/entries.
+//
+// Everything that can be checked without the database is checked before the
+// idempotency key is touched, so a 400 never uses up a key.
+func (h *handlers) createEntry(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := h.tenant(w, r)
+	if !ok {
+		return
+	}
+	var req createEntryRequest
+	if !decode.Body(w, r, &req) {
+		return
+	}
+	in, errs := req.validate()
+	if errs.reject(w, r) {
+		return
+	}
+	idem, err := idempotency(r, tenant, req)
+	if err != nil {
+		h.internal(w, r, "post entry", err)
+		return
+	}
+
+	ctx := r.Context()
+	post := store.PostInput{Entry: in}
+	if p, ok := auth.FromContext(ctx); ok {
+		post.CreatedBy = p.Subject
+	}
+	if info := reqinfo.From(ctx); info != nil {
+		post.Traceparent = info.Traceparent
+	}
+	resp, err := h.store.PostEntry(ctx, idem, post, store.EntryRenderer{
+		Created: func(e store.Entry) (store.Response, error) {
+			return jsonResponse(http.StatusCreated, toEntryResponse(e))
+		},
+		Failure: func(err error) (store.Response, bool) { return businessFailure(ctx, err) },
+	})
+	h.writeOutcome(w, r, "post entry", resp, err)
+}
+
+// getEntry handles GET /v1/entries/{entry_id}.
+func (h *handlers) getEntry(w http.ResponseWriter, r *http.Request) {
+	getByID(h, w, r, "entry_id", func(ctx context.Context, tenant, id uuid.UUID) (entryResponse, error) {
+		e, err := h.store.Entry(ctx, tenant, id)
+		return toEntryResponse(e), err
+	})
+}
+
+// validate checks everything that needs no database, converts the request to
+// the ledger's input, and rewrites the ids in req to their canonical lower
+// case. The number of lines is left to the ledger, whose answer is
+// invalid-entry (spec W2-05, V1).
+func (req *createEntryRequest) validate() (ledger.EntryInput, fieldErrors) {
+	var errs fieldErrors
+	in := ledger.EntryInput{Kind: ledger.KindPost, Description: req.Description}
+
+	if id, ok := parseUUID(req.LedgerID); ok {
+		in.LedgerID, req.LedgerID = ledger.LedgerID(id), id.String()
+	} else {
+		errs.add("/ledger_id", "must be a UUID")
+	}
+	switch req.Mode {
+	case string(ledger.KindPost):
+	case string(ledger.KindPending):
+		errs.add("/mode", "pending entries are not supported yet")
+	default:
+		errs.add("/mode", "must be post or pending")
+	}
+	date, err := ledger.ParseDate(req.EffectiveDate)
+	if err != nil {
+		errs.add("/effective_date", "must be a calendar date in the form YYYY-MM-DD")
+	}
+	in.EffectiveDate = date
+	if reason := checkText(req.Description, maxDescriptionLen); reason != "" {
+		errs.add("/description", reason)
+	}
+	if ref := req.ExternalRef; ref != nil {
+		if !externalSystem.MatchString(ref.System) {
+			errs.add("/external_ref/system", "must be 1 to 64 characters from a-z, 0-9, '.', '_' and '-', starting with a letter or digit")
+		}
+		if ref.ID == "" {
+			errs.add("/external_ref/id", "is required")
+		} else if reason := checkText(ref.ID, maxExternalIDLen); reason != "" {
+			errs.add("/external_ref/id", reason)
+		}
+		in.ExternalRef = ledger.ExternalRef{System: ref.System, ID: ref.ID}
+	}
+	if req.Lines == nil {
+		errs.add("/lines", "is required")
+	}
+	in.Lines = make([]ledger.LineInput, len(req.Lines))
+	for i := range req.Lines {
+		in.Lines[i] = req.Lines[i].validate("/lines/"+strconv.Itoa(i), &errs)
+	}
+	return in, errs
+}
+
+func (l *entryLine) validate(pointer string, errs *fieldErrors) ledger.LineInput {
+	in := ledger.LineInput{Direction: directions[l.Direction], AmountMinor: int64(l.AmountMinor)}
+	switch {
+	case (l.AccountID == nil) == (l.AccountCode == nil):
+		errs.add(pointer, "must have exactly one of account_id and account_code")
+	case l.AccountID != nil:
+		id, ok := parseUUID(*l.AccountID)
+		if !ok || id == uuid.Nil { // the ledger reads the zero id as "no id"
+			errs.add(pointer+"/account_id", "must be the UUID of an account")
+		}
+		canonical := id.String()
+		in.AccountID, l.AccountID = ledger.AccountID(id), &canonical
+	default:
+		if !ledger.ValidAccountCode(*l.AccountCode) {
+			errs.add(pointer+"/account_code", "must be 1 to 64 characters from A-Z, a-z, 0-9, ':', '_' and '-'")
+		}
+		in.AccountCode = *l.AccountCode
+	}
+	if in.Direction == "" {
+		errs.add(pointer+"/direction", "must be debit or credit")
+	}
+	if money.ValidateLineAmount(in.AmountMinor) != nil {
+		errs.add(pointer+"/amount_minor", "must be greater than zero")
+	}
+	return in
+}
+
+// checkText returns why s cannot be stored as free text of at most maxLen
+// characters, or "". PostgreSQL cannot store NUL.
+func checkText(s string, maxLen int) string {
+	switch {
+	case utf8.RuneCountInString(s) > maxLen:
+		return "must be at most " + strconv.Itoa(maxLen) + " characters"
+	case strings.ContainsRune(s, 0):
+		return "must not contain the NUL character"
+	}
+	return ""
+}
+
+// businessFailure returns the 409 or 422 response for err, which is stored
+// and replayed (ADR-0003). ok is false for any other error.
+func businessFailure(ctx context.Context, err error) (resp store.Response, ok bool) {
+	p, detail, ext, ok := businessProblem(err)
+	if !ok {
+		return store.Response{}, false
+	}
+	resp, encodeErr := jsonResponse(p.Status, problem.Body(ctx, p, detail, ext))
+	return resp, encodeErr == nil
+}
+
+// businessProblem maps a business error to its row of design §7.3.
+func businessProblem(err error) (p problem.Problem, detail string, ext map[string]any, ok bool) {
+	var (
+		invalid    ledger.ErrInvalidEntry
+		unknown    ledger.ErrUnknownAccount
+		unbalanced ledger.ErrUnbalanced
+		limit      ledger.ErrLimitExceeded
+		closed     ledger.ErrAccountClosed
+		period     *store.PeriodClosedError
+		duplicate  *store.DuplicateExternalRefError
+	)
+	switch {
+	case errors.As(err, &invalid):
+		return problem.InvalidEntry, "The entry is not valid: " + invalid.Reason + ".", nil, true
+	case errors.As(err, &unknown):
+		return problem.UnknownAccount, "Line " + strconv.Itoa(unknown.Line) + " names an account that is not in this ledger.",
+			map[string]any{"line_no": unknown.Line}, true
+	case errors.As(err, &unbalanced):
+		return problem.UnbalancedEntry, "Debits and credits in " + unbalanced.Asset + " are not equal.", map[string]any{
+			"asset":         unbalanced.Asset,
+			"debits_minor":  money.FormatMinor(unbalanced.Debits),
+			"credits_minor": money.FormatMinor(unbalanced.Credits),
+		}, true
+	case errors.As(err, &limit):
+		return problem.LimitExceeded, "The entry would take an account past its limit.",
+			map[string]any{"account_id": limit.Account.String(), "line_no": limit.Line}, true
+	case errors.Is(err, store.ErrLimitConstraint):
+		// The database does not say which account, so the members are left out.
+		return problem.LimitExceeded, "The entry would take an account past its limit.", nil, true
+	case errors.As(err, &closed):
+		return problem.AccountClosed, "", map[string]any{"account_id": closed.Account.String()}, true
+	case errors.As(err, &period):
+		return problem.PeriodClosed, "The ledger is closed through " + period.ClosedThrough.String() + ".",
+			map[string]any{"closed_through": period.ClosedThrough.String()}, true
+	case errors.As(err, &duplicate):
+		return problem.DuplicateExternalRef, "An entry with this external reference already exists.",
+			map[string]any{"entry_id": duplicate.EntryID.String()}, true
+	}
+	return problem.Problem{}, "", nil, false
+}
+
+func jsonResponse(status int, v any) (store.Response, error) {
+	body, err := json.Marshal(v)
+	return store.Response{Status: status, Body: body}, err
+}
+
+func toEntryResponse(e store.Entry) entryResponse {
+	out := entryResponse{
+		ID: e.ID.String(), LedgerID: e.LedgerID.String(), Kind: string(e.Kind),
+		Status:          "posted", // W3-03 adds the statuses of the other kinds
+		EffectiveDate:   e.EffectiveDate.String(),
+		Lines:           make([]entryLineResponse, len(e.Lines)),
+		ReversesEntryID: optionalEntryID(e.Reverses), ReversedBy: optionalEntryID(e.ReversedBy),
+		ResolvesEntryID: optionalEntryID(e.Resolves), ResolvedBy: optionalEntryID(e.ResolvedBy),
+		ContentHash: hex.EncodeToString(e.ContentHash[:]), CreatedAt: e.CreatedAt,
+	}
+	if out.ReversedBy != nil {
+		out.Status = "reversed"
+	}
+	if e.Description != "" {
+		out.Description = &e.Description
+	}
+	if e.ExternalRef != (ledger.ExternalRef{}) {
+		out.ExternalRef = &externalRef{System: e.ExternalRef.System, ID: e.ExternalRef.ID}
+	}
+	for i, l := range e.Lines {
+		direction := "debit"
+		if l.Direction == ledger.Credit {
+			direction = "credit"
+		}
+		out.Lines[i] = entryLineResponse{
+			LineNo: l.LineNo, AccountID: l.AccountID.String(), AccountCode: e.AccountCodes[l.AccountID],
+			Asset: l.Asset, Direction: direction, AmountMinor: decode.Amount(l.AmountMinor), Book: "posted",
+		}
+	}
+	return out
+}
+
+func optionalEntryID(id ledger.EntryID) *string {
+	if id.IsZero() {
+		return nil
+	}
+	s := id.String()
+	return &s
+}

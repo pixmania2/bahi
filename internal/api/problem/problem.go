@@ -8,6 +8,7 @@
 package problem
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 
@@ -82,7 +83,7 @@ type FieldError struct {
 	Reason  string `json:"reason"`
 }
 
-// Write sends p as the response.
+// Body returns the members of p's response body.
 //
 // detail is human-readable and may change between releases; when empty the
 // title is used, so the member is always present. extensions are the
@@ -92,7 +93,7 @@ type FieldError struct {
 // instance is taken from the request context (reqinfo). It is omitted only
 // when the context carries no request info, which happens in unit tests
 // that call a handler without the server's middleware.
-func Write(w http.ResponseWriter, r *http.Request, p Problem, detail string, extensions map[string]any) {
+func Body(ctx context.Context, p Problem, detail string, extensions map[string]any) map[string]any {
 	body := make(map[string]any, len(extensions)+5)
 	for k, v := range extensions {
 		body[k] = v
@@ -104,19 +105,23 @@ func Write(w http.ResponseWriter, r *http.Request, p Problem, detail string, ext
 	body["title"] = p.Title
 	body["status"] = p.Status
 	body["detail"] = detail
-	if info := reqinfo.From(r.Context()); info != nil {
+	if info := reqinfo.From(ctx); info != nil {
 		body["instance"] = InstancePrefix + info.TraceID
 	} else {
 		delete(body, "instance")
 	}
+	return body
+}
 
+// Write sends p as the response. See Body for the parameters.
+func Write(w http.ResponseWriter, r *http.Request, p Problem, detail string, extensions map[string]any) {
 	w.Header().Set("Content-Type", ContentType)
 	// A problem is about this request only; a cache must never reuse it.
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(p.Status)
 	// The status line is already sent, so an encoding error cannot be
 	// reported to the client; the body is plain strings and numbers anyway.
-	_ = json.NewEncoder(w).Encode(body)
+	_ = json.NewEncoder(w).Encode(Body(r.Context(), p, detail, extensions))
 }
 
 // WriteValidation sends 400 validation-failed with the errors member.

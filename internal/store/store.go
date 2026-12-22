@@ -28,6 +28,8 @@ const (
 type Config struct {
 	LockTimeout      time.Duration
 	StatementTimeout time.Duration
+	// Lease is how long an attempt holds an idempotency key (DefaultLease).
+	Lease time.Duration
 }
 
 // ErrNoTenant is returned by InTenantTx for the zero tenant id. The database
@@ -51,6 +53,12 @@ func New(pool *pgxpool.Pool, cfg Config) (*Store, error) {
 	}
 	if cfg.StatementTimeout == 0 {
 		cfg.StatementTimeout = DefaultStatementTimeout
+	}
+	if cfg.Lease == 0 {
+		cfg.Lease = DefaultLease
+	}
+	if cfg.Lease < 0 {
+		return nil, fmt.Errorf("store: the lease must not be negative (%v)", cfg.Lease)
 	}
 	// PostgreSQL timeouts are whole milliseconds and 0 there means "no
 	// limit", so anything under a millisecond would silently disable them.

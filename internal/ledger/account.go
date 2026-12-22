@@ -102,7 +102,7 @@ type FieldProblem struct {
 // store checks those.
 func (s AccountSpec) Check() []FieldProblem {
 	var out []FieldProblem
-	if !validAccountCode(s.Code) {
+	if !ValidAccountCode(s.Code) {
 		out = append(out, FieldProblem{"code", "must be 1 to 64 characters from A-Z, a-z, 0-9, ':', '_' and '-'"})
 	}
 	if reason := CheckName(s.Name, maxAccountNameLen); reason != "" {
@@ -133,9 +133,9 @@ func CheckName(name string, maxLen int) string {
 	return ""
 }
 
-// validAccountCode matches the contract's AccountCode pattern
+// ValidAccountCode reports whether code matches the contract's AccountCode pattern
 // ^[A-Za-z0-9:_-]{1,64}$. A colon (2100:sup-x) is only a naming convention.
-func validAccountCode(code string) bool {
+func ValidAccountCode(code string) bool {
 	if len(code) == 0 || len(code) > maxAccountCodeLen {
 		return false
 	}
