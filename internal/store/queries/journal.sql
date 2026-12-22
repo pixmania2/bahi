@@ -1,6 +1,6 @@
 -- CloseState returns the ledger's close watermark (null if it was never
 -- closed) and the wall clock. It must run as its own statement after
--- LockLedgerShared: at READ COMMITTED a statement sees what was committed
+-- LockLedgerShared or LockLedgerExclusive: at READ COMMITTED a statement sees what was committed
 -- when the statement started, which for the locking statement itself is
 -- before the wait.
 --
@@ -8,6 +8,14 @@
 SELECT max(closed_through)::date AS closed_through, clock_timestamp()::timestamptz AS read_at
 FROM period_closes
 WHERE ledger_id = @ledger_id;
+
+-- InsertPeriodClose moves the watermark. The trigger period_closes_forward
+-- refuses a date that is not after the current one.
+--
+-- name: InsertPeriodClose :exec
+INSERT INTO period_closes (tenant_id, ledger_id, closed_through, closed_at, closed_by)
+VALUES ((SELECT nullif(current_setting('app.tenant_id', true), '')::uuid), @ledger_id, @closed_through, @closed_at,
+        @closed_by);
 
 -- ResolveAccounts finds the accounts of one ledger by id or by code.
 --
@@ -42,8 +50,9 @@ SELECT (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid), @entry
        unnest(@line_nos::integer[]), unnest(@account_ids::uuid[]), unnest(@asset_codes::text[]),
        unnest(@directions::text[]), unnest(@amounts_minor::bigint[]), @book, @effective_date;
 
--- InsertOutbox must run after LockBalances (spec W3-01, P8): seq is drawn
--- here, and only the balance locks make its order match the commit order.
+-- InsertOutbox must run after LockBalances (spec W3-01, P8), or for a close
+-- after LockLedgerExclusive: seq is drawn here, and only the locks make its
+-- order match the commit order.
 --
 -- name: InsertOutbox :exec
 INSERT INTO outbox (event_id, tenant_id, topic, partition_key, type, subject, traceparent, payload)

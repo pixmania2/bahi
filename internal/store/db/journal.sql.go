@@ -26,7 +26,7 @@ type CloseStateRow struct {
 
 // CloseState returns the ledger's close watermark (null if it was never
 // closed) and the wall clock. It must run as its own statement after
-// LockLedgerShared: at READ COMMITTED a statement sees what was committed
+// LockLedgerShared or LockLedgerExclusive: at READ COMMITTED a statement sees what was committed
 // when the statement started, which for the locking statement itself is
 // before the wait.
 func (q *Queries) CloseState(ctx context.Context, ledgerID uuid.UUID) (CloseStateRow, error) {
@@ -241,8 +241,9 @@ type InsertOutboxParams struct {
 	Payload      []byte
 }
 
-// InsertOutbox must run after LockBalances (spec W3-01, P8): seq is drawn
-// here, and only the balance locks make its order match the commit order.
+// InsertOutbox must run after LockBalances (spec W3-01, P8), or for a close
+// after LockLedgerExclusive: seq is drawn here, and only the locks make its
+// order match the commit order.
 func (q *Queries) InsertOutbox(ctx context.Context, arg InsertOutboxParams) error {
 	_, err := q.db.Exec(ctx, insertOutbox,
 		arg.EventID,
@@ -252,6 +253,31 @@ func (q *Queries) InsertOutbox(ctx context.Context, arg InsertOutboxParams) erro
 		arg.Subject,
 		arg.Traceparent,
 		arg.Payload,
+	)
+	return err
+}
+
+const insertPeriodClose = `-- name: InsertPeriodClose :exec
+INSERT INTO period_closes (tenant_id, ledger_id, closed_through, closed_at, closed_by)
+VALUES ((SELECT nullif(current_setting('app.tenant_id', true), '')::uuid), $1, $2, $3,
+        $4)
+`
+
+type InsertPeriodCloseParams struct {
+	LedgerID      uuid.UUID
+	ClosedThrough pgtype.Date
+	ClosedAt      time.Time
+	ClosedBy      string
+}
+
+// InsertPeriodClose moves the watermark. The trigger period_closes_forward
+// refuses a date that is not after the current one.
+func (q *Queries) InsertPeriodClose(ctx context.Context, arg InsertPeriodCloseParams) error {
+	_, err := q.db.Exec(ctx, insertPeriodClose,
+		arg.LedgerID,
+		arg.ClosedThrough,
+		arg.ClosedAt,
+		arg.ClosedBy,
 	)
 	return err
 }

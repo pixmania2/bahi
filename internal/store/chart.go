@@ -50,6 +50,12 @@ func (e *AssetMismatchError) Error() string {
 		e.Want.Code, e.Want.Kind, e.Want.Scale)
 }
 
+// Ledger is a ledger with its close watermark.
+type Ledger struct {
+	db.Ledger
+	ClosedThrough ledger.Date // zero if the ledger was never closed
+}
+
 // Account is an account with its closed state.
 type Account struct {
 	db.Account
@@ -146,12 +152,16 @@ func (s *Store) CreateAccounts(ctx context.Context, tenant, ledgerID uuid.UUID, 
 }
 
 // Ledger returns one of the tenant's ledgers, or ErrNotFound.
-func (s *Store) Ledger(ctx context.Context, tenant, id uuid.UUID) (db.Ledger, error) {
-	var out db.Ledger
+func (s *Store) Ledger(ctx context.Context, tenant, id uuid.UUID) (Ledger, error) {
+	var out Ledger
 	err := s.InTenantTx(ctx, tenant, func(tx pgx.Tx) error {
-		var err error
-		out, err = db.New(tx).GetLedger(ctx, id)
-		return notFoundOr("get ledger", err)
+		row, err := db.New(tx).GetLedgerWithClose(ctx, id)
+		if err != nil {
+			return notFoundOr("get ledger", err)
+		}
+		closedThrough, err := optionalDate(row.ClosedThrough)
+		out = Ledger{Ledger: row.Ledger, ClosedThrough: closedThrough}
+		return err
 	})
 	return out, err
 }

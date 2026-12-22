@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const getAccount = `-- name: GetAccount :one
@@ -116,6 +117,33 @@ func (q *Queries) GetLedger(ctx context.Context, id uuid.UUID) (Ledger, error) {
 		&i.TenantID,
 		&i.Name,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getLedgerWithClose = `-- name: GetLedgerWithClose :one
+SELECT ledgers.id, ledgers.tenant_id, ledgers.name, ledgers.created_at,
+       (SELECT max(closed_through) FROM period_closes WHERE ledger_id = ledgers.id)::date AS closed_through
+FROM ledgers
+WHERE id = $1
+`
+
+type GetLedgerWithCloseRow struct {
+	Ledger        Ledger
+	ClosedThrough pgtype.Date
+}
+
+// GetLedgerWithClose reads a ledger and its close watermark, null if it was
+// never closed.
+func (q *Queries) GetLedgerWithClose(ctx context.Context, id uuid.UUID) (GetLedgerWithCloseRow, error) {
+	row := q.db.QueryRow(ctx, getLedgerWithClose, id)
+	var i GetLedgerWithCloseRow
+	err := row.Scan(
+		&i.Ledger.ID,
+		&i.Ledger.TenantID,
+		&i.Ledger.Name,
+		&i.Ledger.CreatedAt,
+		&i.ClosedThrough,
 	)
 	return i, err
 }

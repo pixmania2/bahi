@@ -24,6 +24,9 @@ Double-entry ledger service with bank reconciliation, in Go on PostgreSQL 16. De
    `POST /v1/assets` and `POST /v1/accounts` register assets and add accounts; `GET /v1/ledgers/{id}` and `GET /v1/accounts/{id}` read them back.
 11. Read an account: `GET /v1/accounts/{id}/balance` (add `?as_of=YYYY-MM-DD` for the posted balance on a business date) and
    `GET /v1/accounts/{id}/statement?from=YYYY-MM-DD&to=YYYY-MM-DD&limit=100` (pass `next_cursor` back as `cursor` for the next page).
+12. Close a period, using a key with `ledger:close`: `POST /v1/ledgers/{id}/close` with `{"closed_through":"YYYY-MM-DD"}`. After that no
+   entry can be posted, committed or reversed with a date on or before it. Re-opening is not supported: correct a closed period with a
+   new entry in the open one ([ADR-0011](docs/adr/0011-period-close-and-effective-dating.md)).
 
 ## Tests
 

@@ -29,8 +29,8 @@ type createLedgerRequest struct {
 type ledgerResponse struct {
 	ID   uuid.UUID `json:"id"`
 	Name string    `json:"name"`
-	// ClosedThrough is the close watermark. It is always null until the
-	// close log exists (W2-04) and periods can be closed (W4-02).
+	// ClosedThrough is the close watermark, null if the ledger was never
+	// closed.
 	ClosedThrough *string   `json:"closed_through"`
 	CreatedAt     time.Time `json:"created_at"`
 }
@@ -41,8 +41,31 @@ type createLedgerResponse struct {
 	Accounts []accountResponse `json:"accounts"`
 }
 
-func toLedgerResponse(l db.Ledger) ledgerResponse {
-	return ledgerResponse{ID: l.ID, Name: l.Name, CreatedAt: l.CreatedAt.UTC()}
+// closePeriodRequest is the contract's ClosePeriodRequest. Like
+// createEntryRequest it is what the idempotency hash covers.
+type closePeriodRequest struct {
+	ClosedThrough string `json:"closed_through"`
+}
+
+// periodCloseResponse is the contract's PeriodClose.
+type periodCloseResponse struct {
+	LedgerID              uuid.UUID `json:"ledger_id"`
+	ClosedThrough         string    `json:"closed_through"`
+	PreviousClosedThrough *string   `json:"previous_closed_through"`
+	ClosedAt              time.Time `json:"closed_at"`
+	ClosedBy              string    `json:"closed_by"`
+}
+
+func toLedgerResponse(l db.Ledger, closedThrough ledger.Date) ledgerResponse {
+	return ledgerResponse{ID: l.ID, Name: l.Name, ClosedThrough: dateOrNull(closedThrough), CreatedAt: l.CreatedAt.UTC()}
+}
+
+func dateOrNull(d ledger.Date) *string {
+	if d.IsZero() {
+		return nil
+	}
+	s := d.String()
+	return &s
 }
 
 // createLedger handles POST /v1/ledgers.
@@ -87,7 +110,7 @@ func (h *handlers) createLedger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, createLedgerResponse{
-		Ledger: toLedgerResponse(l), Accounts: toAccountResponses(accounts),
+		Ledger: toLedgerResponse(l, ledger.Date{}), Accounts: toAccountResponses(accounts),
 	})
 }
 
@@ -95,6 +118,32 @@ func (h *handlers) createLedger(w http.ResponseWriter, r *http.Request) {
 func (h *handlers) getLedger(w http.ResponseWriter, r *http.Request) {
 	getByID(h, w, r, "ledger_id", func(ctx context.Context, tenant, id uuid.UUID) (ledgerResponse, error) {
 		l, err := h.store.Ledger(ctx, tenant, id)
-		return toLedgerResponse(l), err
+		return toLedgerResponse(l.Ledger, l.ClosedThrough), err
+	})
+}
+
+// closePeriod handles POST /v1/ledgers/{ledger_id}/close.
+func (h *handlers) closePeriod(w http.ResponseWriter, r *http.Request) {
+	var req closePeriodRequest
+	if !decode.Body(w, r, &req) {
+		return
+	}
+	var errs fieldErrors
+	date := bodyDate("/closed_through", req.ClosedThrough, &errs)
+	if errs.reject(w, r) {
+		return
+	}
+	h.actOn(w, r, "ledger_id", "close period", req, func(ctx context.Context, m store.Idempotency, id uuid.UUID) (store.Response, error) {
+		in := store.CloseInput{LedgerID: id, ClosedThrough: date}
+		in.ClosedBy, in.Traceparent = origin(ctx)
+		return h.store.ClosePeriod(ctx, m, in, store.CloseRenderer{
+			Closed: func(c store.PeriodClose) (store.Response, error) {
+				return jsonResponse(http.StatusCreated, periodCloseResponse{
+					LedgerID: c.LedgerID, ClosedThrough: c.ClosedThrough.String(),
+					PreviousClosedThrough: dateOrNull(c.Previous), ClosedAt: c.ClosedAt, ClosedBy: c.ClosedBy,
+				})
+			},
+			Failure: func(err error) (store.Response, bool) { return businessFailure(ctx, err) },
+		})
 	})
 }

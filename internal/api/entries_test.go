@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/pixmania2/bahi/internal/api/problem"
 	"github.com/pixmania2/bahi/internal/ledger"
@@ -320,22 +319,6 @@ func TestExternalRef(t *testing.T) {
 	// The reference is unique per ledger, not per tenant or globally.
 	other := newBooks(t)
 	other.mustPost("k", other.body(ref, line("1000", "debit", 1), line("4000", "credit", 1)))
-}
-
-// closeThrough writes the close log directly: the endpoint is W4-02.
-func (b books) closeThrough(date string) {
-	b.t.Helper()
-	err := pgx.BeginFunc(context.Background(), testdb.Pool(b.t, testdb.App), func(tx pgx.Tx) error {
-		if _, err := tx.Exec(context.Background(), `select set_config('app.tenant_id', $1, true)`, b.tenant.String()); err != nil {
-			return err
-		}
-		_, err := tx.Exec(context.Background(), `insert into period_closes (tenant_id, ledger_id, closed_through, closed_at, closed_by)
-			values ($1, $2, $3::text::date, clock_timestamp(), 'test')`, b.tenant, b.ledger, date)
-		return err
-	})
-	if err != nil {
-		b.t.Fatal(err)
-	}
 }
 
 func TestPeriodClosed(t *testing.T) {

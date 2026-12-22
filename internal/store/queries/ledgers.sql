@@ -6,6 +6,15 @@ RETURNING *;
 -- name: GetLedger :one
 SELECT * FROM ledgers WHERE id = @id;
 
+-- GetLedgerWithClose reads a ledger and its close watermark, null if it was
+-- never closed.
+--
+-- name: GetLedgerWithClose :one
+SELECT sqlc.embed(ledgers),
+       (SELECT max(closed_through) FROM period_closes WHERE ledger_id = ledgers.id)::date AS closed_through
+FROM ledgers
+WHERE id = @id;
+
 -- name: InsertAsset :one
 INSERT INTO assets (tenant_id, code, kind, scale)
 VALUES ((SELECT nullif(current_setting('app.tenant_id', true), '')::uuid), @code, @kind, @scale)
