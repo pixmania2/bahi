@@ -32,17 +32,17 @@ func (b books) mustReserve(debit, credit string, amount int) entryResponse {
 	return b.mustPost(uuid.NewString(), b.reservation(debit, credit, amount))
 }
 
-// resolve calls /commit or /void.
-func (b books) resolve(key, id, action, body string) *http.Response {
+// act calls /commit, /void or /reverse.
+func (b books) act(key, id, action, body string) *http.Response {
 	b.t.Helper()
 	return do(b.t, b.srv, http.MethodPost, "/v1/entries/"+id+"/"+action, body, map[string]string{
 		"Authorization": "Bearer " + b.tenant.String() + "/" + b.scopes, "Idempotency-Key": key,
 	})
 }
 
-func (b books) mustResolve(id, action, body string) entryResponse {
+func (b books) mustAct(id, action, body string) entryResponse {
 	b.t.Helper()
-	return readEntry(b.t, b.resolve(uuid.NewString(), id, action, body), http.StatusCreated)
+	return readEntry(b.t, b.act(uuid.NewString(), id, action, body), http.StatusCreated)
 }
 
 func (b books) get(id string) entryResponse {
@@ -90,7 +90,7 @@ func (b books) wantEvent(e entryResponse, typ string, version int, codes ...stri
 	}
 	want := map[string]any{
 		"entry_id": e.ID, "ledger_id": e.LedgerID, "kind": e.Kind, "effective_date": e.EffectiveDate, "description": e.Description,
-		"external_ref": e.ExternalRef, "reverses_entry_id": nil, "resolves_entry_id": e.ResolvesEntryID, "created_at": e.CreatedAt,
+		"external_ref": e.ExternalRef, "reverses_entry_id": e.ReversesEntryID, "resolves_entry_id": e.ResolvesEntryID, "created_at": e.CreatedAt,
 	}
 	var accounts, lines []any
 	for _, code := range codes {
@@ -126,7 +126,7 @@ func TestPendingThenCommit(t *testing.T) {
 	checkProblem(t, b.post("over-post", b.transfer("2000", "1000", 1)), problem.LimitExceeded)
 
 	// The wallet is fully reserved, and the commit goes through.
-	c := b.mustResolve(p.ID, "commit", `{"effective_date":"2026-04-09","description":"Settled"}`)
+	c := b.mustAct(p.ID, "commit", `{"effective_date":"2026-04-09","description":"Settled"}`)
 	if c.Kind != "commit" || c.Status != "posted" || c.EffectiveDate != "2026-04-09" || *c.Description != "Settled" ||
 		c.ResolvesEntryID == nil || *c.ResolvesEntryID != p.ID || c.ResolvedBy != nil || c.ExternalRef != nil {
 		t.Errorf("commit = %+v", c)
@@ -161,7 +161,7 @@ func TestPendingThenVoid(t *testing.T) {
 		`"mode":"post"`, `"mode":"pending"`, 1))
 	b.wantTotals("2000", 0, 100, 100, 0, 2)
 
-	v := b.mustResolve(p.ID, "void", "") // the body is optional
+	v := b.mustAct(p.ID, "void", "") // the body is optional
 	if v.Kind != "void" || v.Status != "void" || v.EffectiveDate != p.EffectiveDate || v.Lines == nil || len(v.Lines) != 0 ||
 		v.Description != nil || v.ResolvesEntryID == nil || *v.ResolvesEntryID != p.ID {
 		t.Errorf("void = %+v", v)
@@ -192,14 +192,14 @@ func TestResolvedOnce(t *testing.T) {
 				b := newBooks(t)
 				bodies := map[string]string{"commit": commitBody, "void": `{"description":"Cancelled"}`}
 				p := b.mustReserve("1000", "4000", 5)
-				created := b.resolve("k1", p.ID, first, bodies[first])
+				created := b.act("k1", p.ID, first, bodies[first])
 				text := bodyText(t, created)
 				var r entryResponse
 				if err := json.Unmarshal([]byte(text), &r); err != nil || created.StatusCode != http.StatusCreated {
 					t.Fatalf("%d: %s", created.StatusCode, text)
 				}
 				for _, replayed := range []bool{false, true} { // the refusal is remembered too
-					resp := b.resolve("k2", p.ID, second, bodies[second])
+					resp := b.act("k2", p.ID, second, bodies[second])
 					if got := checkProblem(t, resp, problem.AlreadyResolved); got["resolved_by"] != r.ID || isReplay(resp) != replayed {
 						t.Errorf("resolved_by = %v (replayed %v), want %s (%v)", got["resolved_by"], isReplay(resp), r.ID, replayed)
 					}
@@ -207,7 +207,7 @@ func TestResolvedOnce(t *testing.T) {
 				// The first key still gives the first answer. The case of the
 				// id in the path makes no difference (ADR-0003).
 				for _, id := range []string{p.ID, strings.ToUpper(p.ID)} {
-					if resp := b.resolve("k1", id, first, bodies[first]); bodyText(t, resp) != text || !isReplay(resp) || resp.StatusCode != http.StatusCreated {
+					if resp := b.act("k1", id, first, bodies[first]); bodyText(t, resp) != text || !isReplay(resp) || resp.StatusCode != http.StatusCreated {
 						t.Errorf("status %d, replayed %v, want the first response", resp.StatusCode, isReplay(resp))
 					}
 				}
@@ -223,10 +223,10 @@ func TestResolvedOnce(t *testing.T) {
 func TestResolveKeyReused(t *testing.T) {
 	b := newBooks(t)
 	p, other := b.mustReserve("1000", "4000", 5), b.mustReserve("1000", "4000", 5)
-	readEntry(t, b.resolve("k", p.ID, "commit", commitBody), http.StatusCreated)
-	checkProblem(t, b.resolve("k", p.ID, "void", ""), problem.IdempotencyKeyReused)
-	checkProblem(t, b.resolve("k", other.ID, "commit", commitBody), problem.IdempotencyKeyReused)
-	checkProblem(t, b.resolve("k", p.ID, "commit", `{"effective_date":"2026-04-10"}`), problem.IdempotencyKeyReused)
+	readEntry(t, b.act("k", p.ID, "commit", commitBody), http.StatusCreated)
+	checkProblem(t, b.act("k", p.ID, "void", ""), problem.IdempotencyKeyReused)
+	checkProblem(t, b.act("k", other.ID, "commit", commitBody), problem.IdempotencyKeyReused)
+	checkProblem(t, b.act("k", p.ID, "commit", `{"effective_date":"2026-04-10"}`), problem.IdempotencyKeyReused)
 	if got := b.get(other.ID).Status; got != "pending" {
 		t.Errorf("the other entry is %s, want pending", got)
 	}
@@ -238,7 +238,7 @@ func TestResolveAfterClose(t *testing.T) {
 	b.closeThrough("2026-04-09")
 
 	for _, date := range []string{"2026-04-01", "2026-04-09"} {
-		got := checkProblem(t, b.resolve(date, p.ID, "commit", `{"effective_date":"`+date+`"}`), problem.PeriodClosed)
+		got := checkProblem(t, b.act(date, p.ID, "commit", `{"effective_date":"`+date+`"}`), problem.PeriodClosed)
 		if got["closed_through"] != "2026-04-09" {
 			t.Errorf("closed_through = %v", got["closed_through"])
 		}
@@ -249,15 +249,15 @@ func TestResolveAfterClose(t *testing.T) {
 	b.wantTotals("1000", 0, 0, 12, 0, 2)
 
 	// The commit's own date counts, not the pending entry's.
-	c := b.mustResolve(p.ID, "commit", `{"effective_date":"2026-04-10"}`)
+	c := b.mustAct(p.ID, "commit", `{"effective_date":"2026-04-10"}`)
 	// A void keeps the pending entry's date, though that is now closed.
-	if v := b.mustResolve(q.ID, "void", ""); v.EffectiveDate != "2026-04-01" {
+	if v := b.mustAct(q.ID, "void", ""); v.EffectiveDate != "2026-04-01" {
 		t.Errorf("void is dated %s", v.EffectiveDate)
 	}
 	b.wantTotals("1000", 5, 0, 0, 0, 4)
 
 	// Already resolved wins over a closed period.
-	if got := checkProblem(t, b.resolve("late", p.ID, "commit", commitBody), problem.AlreadyResolved); got["resolved_by"] != c.ID {
+	if got := checkProblem(t, b.act("late", p.ID, "commit", commitBody), problem.AlreadyResolved); got["resolved_by"] != c.ID {
 		t.Errorf("resolved_by = %v, want %s", got["resolved_by"], c.ID)
 	}
 }
@@ -265,14 +265,14 @@ func TestResolveAfterClose(t *testing.T) {
 func TestResolveNotPending(t *testing.T) {
 	b := newBooks(t)
 	post := b.mustPost("post", b.transfer("1000", "4000", 5))
-	commit := b.mustResolve(b.mustReserve("1000", "4000", 5).ID, "commit", commitBody)
-	void := b.mustResolve(b.mustReserve("1000", "4000", 5).ID, "void", "{}")
+	commit := b.mustAct(b.mustReserve("1000", "4000", 5).ID, "commit", commitBody)
+	void := b.mustAct(b.mustReserve("1000", "4000", 5).ID, "void", "{}")
 	before := b.rows("entries")
 	for _, e := range []entryResponse{post, commit, void} {
-		checkProblem(t, b.resolve("commit-"+e.ID, e.ID, "commit", commitBody), problem.NotPending)
-		checkProblem(t, b.resolve("void-"+e.ID, e.ID, "void", ""), problem.NotPending)
+		checkProblem(t, b.act("commit-"+e.ID, e.ID, "commit", commitBody), problem.NotPending)
+		checkProblem(t, b.act("void-"+e.ID, e.ID, "void", ""), problem.NotPending)
 	}
-	if !isReplay(b.resolve("void-"+post.ID, post.ID, "void", "")) {
+	if !isReplay(b.act("void-"+post.ID, post.ID, "void", "")) {
 		t.Error("not-pending was not remembered")
 	}
 	if n := b.rows("entries"); n != before {
@@ -286,7 +286,7 @@ func TestResolveNotFound(t *testing.T) {
 	for _, id := range []string{uuid.NewString(), uuid.Nil.String(), "x", theirs.ID} {
 		for action, body := range map[string]string{"commit": commitBody, "void": ""} {
 			for range 2 { // not remembered: the second is not a replay either
-				resp := b.resolve(action+id, id, action, body)
+				resp := b.act(action+id, id, action, body)
 				checkProblem(t, resp, problem.NotFound)
 				if isReplay(resp) {
 					t.Errorf("%s %s: 404 was replayed", action, id)
@@ -315,15 +315,15 @@ func TestResolveValidation(t *testing.T) {
 		{"void", `{"effective_date":"2026-04-09"}`, []string{"/effective_date"}},
 		{"void", `{"description":"` + long + `"}`, []string{"/description"}},
 	} {
-		wantPointers(t, b.resolve("k", p.ID, tc.action, tc.body), tc.pointers...)
+		wantPointers(t, b.act("k", p.ID, tc.action, tc.body), tc.pointers...)
 	}
 	if n := b.rows("idempotency_keys"); n != keys {
 		t.Errorf("%d idempotency rows, want %d: a 400 must not use up a key", n, keys)
 	}
 	reader := b
 	reader.scopes = "ledger:read"
-	checkProblem(t, reader.resolve("r", p.ID, "commit", commitBody), problem.Forbidden)
-	checkProblem(t, reader.resolve("r", p.ID, "void", ""), problem.Forbidden)
+	checkProblem(t, reader.act("r", p.ID, "commit", commitBody), problem.Forbidden)
+	checkProblem(t, reader.act("r", p.ID, "void", ""), problem.Forbidden)
 	if got := b.get(p.ID).Status; got != "pending" {
 		t.Errorf("entry is %s, want pending", got)
 	}
@@ -346,7 +346,7 @@ func TestConcurrentResolve(t *testing.T) {
 			if i%2 == 1 {
 				action, body = "void", ""
 			}
-			resp := b.resolve(fmt.Sprint(i), p.ID, action, body)
+			resp := b.act(fmt.Sprint(i), p.ID, action, body)
 			text := bodyText(t, resp)
 			mu.Lock()
 			defer mu.Unlock()

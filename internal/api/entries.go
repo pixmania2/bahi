@@ -275,6 +275,8 @@ func businessProblem(err error) (p problem.Problem, detail string, ext map[strin
 		duplicate  *store.DuplicateExternalRefError
 		notPending ledger.ErrNotPending
 		resolved   ledger.ErrAlreadyResolved
+		notRev     ledger.ErrNotReversible
+		reversed   ledger.ErrAlreadyReversed
 	)
 	switch {
 	case errors.As(err, &invalid):
@@ -307,6 +309,11 @@ func businessProblem(err error) (p problem.Problem, detail string, ext map[strin
 	case errors.As(err, &resolved):
 		return problem.AlreadyResolved, "The pending entry was already committed or voided.",
 			map[string]any{"resolved_by": resolved.ResolvedBy.String()}, true
+	case errors.As(err, &notRev):
+		return problem.NotReversible, "Only a posted entry that is not itself a reversal can be reversed.", nil, true
+	case errors.As(err, &reversed):
+		return problem.AlreadyReversed, "The entry was already reversed.",
+			map[string]any{"reversed_by": reversed.ReversedBy.String()}, true
 	}
 	return problem.Problem{}, "", nil, false
 }

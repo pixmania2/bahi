@@ -280,6 +280,13 @@ func checkResolvable(id EntryID, pending Entry) error {
 	return nil
 }
 
+// Reversible reports whether e is of a kind that can be reversed (X1): a post
+// that is not itself a reversal, or a commit. It does not say whether e has
+// been reversed already.
+func (e Entry) Reversible() bool {
+	return e.Kind == KindCommit || e.Kind == KindPost && e.Reverses.IsZero()
+}
+
 // Reverse builds the entry that cancels the effect of original (spec §3): a
 // post entry with the same lines and every direction flipped. An empty
 // description becomes "Reversal of <original id>". The reversal never has an
@@ -288,7 +295,7 @@ func Reverse(id EntryID, original Entry, effectiveDate Date, description string)
 	switch {
 	case id.IsZero():
 		return Entry{}, errNoID
-	case original.Kind != KindPost && original.Kind != KindCommit, !original.Reverses.IsZero(): // X1
+	case !original.Reversible(): // X1
 		return Entry{}, ErrNotReversible{}
 	case !original.ReversedBy.IsZero(): // X2
 		return Entry{}, ErrAlreadyReversed{original.ReversedBy}

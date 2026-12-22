@@ -264,6 +264,11 @@ func conflict(ctx context.Context, q *db.Queries, e Entry) error {
 			return err
 		}
 	}
+	if !e.Reverses.IsZero() {
+		if err := checkUnreversed(ctx, q, uuid.UUID(e.Reverses)); err != nil {
+			return err
+		}
+	}
 	if e.ExternalRef != (ledger.ExternalRef{}) {
 		existing, err := entryByRef(ctx, q, uuid.UUID(e.LedgerID), e.ExternalRef)
 		if err == nil {

@@ -41,6 +41,7 @@ func Routes(st *store.Store, log *slog.Logger) func(chi.Router) {
 		read.Get("/entries/{entry_id}", h.getEntry)
 		write.Post("/entries/{entry_id}/commit", h.commitEntry)
 		write.Post("/entries/{entry_id}/void", h.voidEntry)
+		write.Post("/entries/{entry_id}/reverse", h.reverseEntry)
 	}
 }
 

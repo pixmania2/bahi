@@ -20,10 +20,10 @@ SELECT id FROM entries
 WHERE ledger_id = @ledger_id AND external_system = @external_system::text AND external_id = @external_id::text;
 
 -- InsertEntry inserts nothing (0 rows) if a unique index refuses the entry:
--- its external reference is already used in the ledger, or the pending entry
--- it resolves is already resolved. If another transaction is inserting the
--- conflicting entry, it waits for that transaction first. created_xid is left
--- to its default.
+-- its external reference is already used in the ledger, or the entry it
+-- resolves or reverses is already resolved or reversed. If another
+-- transaction is inserting the conflicting entry, it waits for that
+-- transaction first. created_xid is left to its default.
 --
 -- name: InsertEntry :execrows
 INSERT INTO entries (id, tenant_id, ledger_id, kind, effective_date, description, external_system, external_id,
@@ -55,6 +55,11 @@ VALUES (@event_id, (SELECT nullif(current_setting('app.tenant_id', true), '')::u
 --
 -- name: ResolverOf :one
 SELECT id FROM entries WHERE resolves_entry_id = @pending_id::uuid;
+
+-- ReversalOf returns the entry that reverses the given one, or no row.
+--
+-- name: ReversalOf :one
+SELECT id FROM entries WHERE reverses_entry_id = @original_id::uuid;
 
 -- name: GetEntry :one
 SELECT sqlc.embed(e), r.id AS reversed_by, s.id AS resolved_by, s.kind AS resolved_kind
