@@ -361,7 +361,8 @@ Conventions:
   question Q6). Producers think in codes; ids are stable across renames.
 - **Tenant** comes from the authenticated principal, never from the body, path or a header set by the client.
 - **Pagination**: opaque cursor, keyset on `(effective_date, entry_id, line_no)`. The statement cursor also
-  carries the running balance so that a page does not recompute from the start.
+  carries the opening and running balances so that a page does not recompute from the start, and the account
+  and dates it belongs to, so that using it for another statement is a `400` instead of a wrong balance.
 - **Versioning**: `/v1` in the path. Additive changes only within a version (rules to be listed with the
   contract).
 

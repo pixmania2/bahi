@@ -57,14 +57,18 @@ func lockBalances(ctx context.Context, q *db.Queries, ids []uuid.UUID) (map[ledg
 	}
 	out := make(map[ledger.AccountID]ledger.Balance, len(rows))
 	for _, r := range rows {
-		out[ledger.AccountID(r.AccountID)] = ledger.Balance{
-			DebitsPosted: r.DebitsPosted, CreditsPosted: r.CreditsPosted,
-			DebitsPending: r.DebitsPending, CreditsPending: r.CreditsPending,
-			LimitDebits: r.LimitDebits, LimitCredits: r.LimitCredits,
-			Closed: r.Closed, Version: r.Version,
-		}
+		out[ledger.AccountID(r.AccountID)] = toBalance(r)
 	}
 	return out, nil
+}
+
+func toBalance(r db.AccountBalance) ledger.Balance {
+	return ledger.Balance{
+		DebitsPosted: r.DebitsPosted, CreditsPosted: r.CreditsPosted,
+		DebitsPending: r.DebitsPending, CreditsPending: r.CreditsPending,
+		LimitDebits: r.LimitDebits, LimitCredits: r.LimitCredits,
+		Closed: r.Closed, Version: r.Version,
+	}
 }
 
 // updateBalances moves the rows locked by lockBalances from before to after,

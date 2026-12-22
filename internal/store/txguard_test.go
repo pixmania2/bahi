@@ -29,7 +29,7 @@ var poolCall = regexp.MustCompile(
 var allowedPoolCalls = map[string][]string{
 	// The one place a transaction is opened.
 	"internal/store/store.go": {
-		"tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})",
+		"tx, err := s.pool.BeginTx(ctx, opts)",
 	},
 	// The API key lookup runs before the tenant is known (W2-01). api_keys
 	// has no RLS and bahi_app may only SELECT it.

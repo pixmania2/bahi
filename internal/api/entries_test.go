@@ -40,7 +40,7 @@ func newBooks(t *testing.T) books {
 	c.registerINR()
 	b := books{client: c, ledger: c.newLedger("Books", "").Ledger.ID, accounts: map[string]string{}}
 	for _, a := range ok[createAccountsResponse](c, http.MethodPost, "/v1/accounts", accountsBody(b.ledger,
-		acct("1000"), acct("4000"),
+		acct("1000"), `{"code":"4000","name":"Sales","type":"income","asset":"INR"}`,
 		`{"code":"2000","name":"Wallet","type":"liability","asset":"INR","flags":["DEBITS_MUST_NOT_EXCEED_CREDITS"]}`,
 	), http.StatusCreated).Accounts {
 		b.accounts[a.Code] = a.ID.String()
