@@ -19,9 +19,11 @@ WHERE ledger_id = @ledger_id AND (id = ANY(@ids::uuid[]) OR code = ANY(@codes::t
 SELECT id FROM entries
 WHERE ledger_id = @ledger_id AND external_system = @external_system::text AND external_id = @external_id::text;
 
--- InsertEntry inserts nothing (0 rows) if the ledger already has an entry
--- with this external reference. If another transaction is inserting one, it
--- waits for that transaction first. created_xid is left to its default.
+-- InsertEntry inserts nothing (0 rows) if a unique index refuses the entry:
+-- its external reference is already used in the ledger, or the pending entry
+-- it resolves is already resolved. If another transaction is inserting the
+-- conflicting entry, it waits for that transaction first. created_xid is left
+-- to its default.
 --
 -- name: InsertEntry :execrows
 INSERT INTO entries (id, tenant_id, ledger_id, kind, effective_date, description, external_system, external_id,
@@ -29,7 +31,7 @@ INSERT INTO entries (id, tenant_id, ledger_id, kind, effective_date, description
 VALUES (@id, (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid), @ledger_id, @kind, @effective_date,
         @description, @external_system, @external_id, @reverses_entry_id, @resolves_entry_id, @content_hash,
         @created_at, @created_by)
-ON CONFLICT (ledger_id, external_system, external_id) WHERE external_id IS NOT NULL DO NOTHING;
+ON CONFLICT DO NOTHING;
 
 -- InsertEntryLines inserts all lines of one entry. The arrays are parallel.
 --
@@ -48,10 +50,17 @@ INSERT INTO outbox (event_id, tenant_id, topic, partition_key, type, subject, tr
 VALUES (@event_id, (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid), @topic, @partition_key, @type,
         @subject, @traceparent, @payload);
 
+-- ResolverOf returns the commit or void that resolves a pending entry, or no
+-- row while it is open.
+--
+-- name: ResolverOf :one
+SELECT id FROM entries WHERE resolves_entry_id = @pending_id::uuid;
+
 -- name: GetEntry :one
-SELECT sqlc.embed(e), r.id AS reversed_by
+SELECT sqlc.embed(e), r.id AS reversed_by, s.id AS resolved_by, s.kind AS resolved_kind
 FROM entries AS e
 LEFT JOIN entries AS r ON r.tenant_id = e.tenant_id AND r.reverses_entry_id = e.id
+LEFT JOIN entries AS s ON s.tenant_id = e.tenant_id AND s.resolves_entry_id = e.id
 WHERE e.id = @id;
 
 -- name: GetEntryLines :many

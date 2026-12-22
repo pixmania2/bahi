@@ -36,6 +36,8 @@ type Entry struct {
 	ledger.Entry
 	CreatedAt    time.Time
 	AccountCodes map[ledger.AccountID]string // of every account in Lines
+	// ResolvedKind is KindCommit or KindVoid if ResolvedBy is set, else "".
+	ResolvedKind ledger.Kind
 }
 
 // PostInput is a request to post an entry.
@@ -112,16 +114,25 @@ func post(ctx context.Context, q *db.Queries, tenant uuid.UUID, in PostInput) (E
 	}
 	e := Entry{Entry: entry, CreatedAt: createdAt, AccountCodes: codes}
 
-	// P7.
-	if err := storeEntry(ctx, q, e, in.CreatedBy); err != nil {
-		return Entry{}, err
+	// P7, P8.
+	return e, record(ctx, q, tenant, e, entry.Lines, before, after, in.CreatedBy, in.Traceparent)
+}
+
+// record is steps P7 and P8, the same for every kind of entry: store the
+// entry and its lines, move the balances from before to after, and only then,
+// while the balance rows are locked, write the event. moved are the lines
+// that moved the balances: those of e itself, or for a void those of the
+// pending entry.
+func record(ctx context.Context, q *db.Queries, tenant uuid.UUID, e Entry, moved []ledger.Line,
+	before, after map[ledger.AccountID]ledger.Balance, createdBy, traceparent string,
+) error {
+	if err := storeEntry(ctx, q, e, createdBy); err != nil {
+		return err
 	}
 	if err := updateBalances(ctx, q, before, after); err != nil {
-		return Entry{}, err
+		return err
 	}
-
-	// P8: only now, while the balance rows are locked.
-	return e, insertEntryEvent(ctx, q, tenant, e, after, in.Traceparent)
+	return insertEntryEvent(ctx, q, tenant, e, moved, after, traceparent)
 }
 
 // enterLedger is step P3. It takes the ledger lock, refuses an external
@@ -149,7 +160,13 @@ func enterLedger(ctx context.Context, q *db.Queries, id uuid.UUID, date ledger.D
 			return time.Time{}, err
 		}
 	}
-	state, err := q.CloseState(ctx, id)
+	return checkOpen(ctx, q, id, date)
+}
+
+// checkOpen refuses a date on or before the ledger's close watermark and
+// returns the wall clock. The caller must hold the ledger lock.
+func checkOpen(ctx context.Context, q *db.Queries, ledgerID uuid.UUID, date ledger.Date) (time.Time, error) {
+	state, err := q.CloseState(ctx, ledgerID)
 	if err != nil {
 		return time.Time{}, wrap("read close watermark", err)
 	}
@@ -218,16 +235,16 @@ func storeEntry(ctx context.Context, q *db.Queries, e Entry, createdBy string) e
 		return wrap("insert entry", err)
 	}
 	if n == 0 {
-		// Another posting with the same external reference committed after
-		// the check in P3.
-		existing, err := entryByRef(ctx, q, uuid.UUID(e.LedgerID), e.ExternalRef)
-		if err != nil {
-			return err
-		}
-		return &DuplicateExternalRefError{existing}
+		return conflict(ctx, q, e)
+	}
+	if len(e.Lines) == 0 { // a void
+		return nil
 	}
 
 	p := db.InsertEntryLinesParams{EntryID: uuid.UUID(e.ID), Book: "P", EffectiveDate: toDate(e.EffectiveDate)}
+	if e.Kind == ledger.KindPending {
+		p.Book = "N"
+	}
 	for _, l := range e.Lines {
 		p.LineNos = append(p.LineNos, int32(l.LineNo)) // #nosec G115 -- at most ledger.MaxLines
 		p.AccountIds = append(p.AccountIds, uuid.UUID(l.AccountID))
@@ -239,23 +256,48 @@ func storeEntry(ctx context.Context, q *db.Queries, e Entry, createdBy string) e
 	return wrap("insert entry lines", err)
 }
 
+// conflict explains why a unique index refused e. The entry in its way was
+// committed after this transaction looked for it.
+func conflict(ctx context.Context, q *db.Queries, e Entry) error {
+	if !e.Resolves.IsZero() {
+		if err := checkUnresolved(ctx, q, uuid.UUID(e.Resolves)); err != nil {
+			return err
+		}
+	}
+	if e.ExternalRef != (ledger.ExternalRef{}) {
+		existing, err := entryByRef(ctx, q, uuid.UUID(e.LedgerID), e.ExternalRef)
+		if err == nil {
+			return &DuplicateExternalRefError{existing}
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return err
+		}
+	}
+	return fmt.Errorf("store: entry %s was refused by a unique index, but no conflicting entry was found", e.ID)
+}
+
 // Entry returns one of the tenant's entries, or ErrNotFound.
 func (s *Store) Entry(ctx context.Context, tenant, id uuid.UUID) (Entry, error) {
 	var out Entry
 	err := s.InTenantTx(ctx, tenant, func(tx pgx.Tx) error {
-		q := db.New(tx)
-		row, err := q.GetEntry(ctx, id)
-		if err != nil {
-			return notFoundOr("get entry", err)
-		}
-		lines, err := q.GetEntryLines(ctx, id)
-		if err != nil {
-			return wrap("get entry lines", err)
-		}
-		out, err = toEntry(row, lines)
+		var err error
+		out, err = loadEntry(ctx, db.New(tx), id)
 		return err
 	})
 	return out, err
+}
+
+// loadEntry reads an entry, its lines and what became of it.
+func loadEntry(ctx context.Context, q *db.Queries, id uuid.UUID) (Entry, error) {
+	row, err := q.GetEntry(ctx, id)
+	if err != nil {
+		return Entry{}, notFoundOr("get entry", err)
+	}
+	lines, err := q.GetEntryLines(ctx, id)
+	if err != nil {
+		return Entry{}, wrap("get entry lines", err)
+	}
+	return toEntry(row, lines)
 }
 
 func toEntry(row db.GetEntryRow, lines []db.GetEntryLinesRow) (Entry, error) {
@@ -272,7 +314,9 @@ func toEntry(row db.GetEntryRow, lines []db.GetEntryLinesRow) (Entry, error) {
 			Reverses:    ledger.EntryID(r.ReversesEntryID.Bytes), // NULL gives the zero id
 			Resolves:    ledger.EntryID(r.ResolvesEntryID.Bytes),
 			ReversedBy:  ledger.EntryID(row.ReversedBy.Bytes),
+			ResolvedBy:  ledger.EntryID(row.ResolvedBy.Bytes),
 		},
+		ResolvedKind: ledger.Kind(row.ResolvedKind.String),
 		CreatedAt:    r.CreatedAt.UTC(),
 		AccountCodes: make(map[ledger.AccountID]string),
 	}

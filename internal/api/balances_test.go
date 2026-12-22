@@ -66,30 +66,6 @@ func (b books) asApp(fn func(tx pgx.Tx) error) {
 	}
 }
 
-// plantPending writes a pending entry dated 2026-04-01 the way W3-03 will.
-func (b books) plantPending(debit, credit string, amount int) {
-	b.t.Helper()
-	b.asApp(func(tx pgx.Tx) error {
-		ctx, id := context.Background(), uuid.Must(uuid.NewV7())
-		if _, err := tx.Exec(ctx, `insert into entries (id, tenant_id, ledger_id, kind, effective_date, content_hash, created_at, created_by)
-			values ($1, $2, $3, 'pending', '2026-04-01', sha256('test'), clock_timestamp(), 'test')`, id, b.tenant, b.ledger); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `insert into entry_lines (tenant_id, entry_id, line_no, account_id, asset_code, direction, amount_minor, book, effective_date)
-			values ($1, $2, 1, $3, 'INR', 'D', $5, 'N', '2026-04-01'), ($1, $2, 2, $4, 'INR', 'C', $5, 'N', '2026-04-01')`,
-			b.tenant, id, b.accounts[debit], b.accounts[credit], amount); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `update account_balances set debits_pending = debits_pending + $2, version = version + 1
-			where account_id = $1`, b.accounts[debit], amount); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `update account_balances set credits_pending = credits_pending + $2, version = version + 1
-			where account_id = $1`, b.accounts[credit], amount)
-		return err
-	})
-}
-
 func TestBalance(t *testing.T) {
 	b := newBooks(t)
 	id := func(code string) uuid.UUID { return uuid.MustParse(b.accounts[code]) }
@@ -121,8 +97,8 @@ func TestBalance(t *testing.T) {
 func TestPendingReducesAvailableOnly(t *testing.T) {
 	b := newBooks(t)
 	b.postOn(1, "1000", "2000", 500)
-	b.plantPending("2000", "1000", 200) // reduces both accounts
-	b.plantPending("1000", "4000", 70)  // increases both accounts
+	b.mustReserve("2000", "1000", 200) // reduces both accounts
+	b.mustReserve("1000", "4000", 70)  // increases both accounts
 
 	want := balanceResponse{
 		AccountID: uuid.MustParse(b.accounts["2000"]), Asset: "INR", CreditsPosted: 500, DebitsPending: 200,

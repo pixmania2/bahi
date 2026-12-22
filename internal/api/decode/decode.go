@@ -27,6 +27,7 @@
 package decode
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -133,6 +134,22 @@ func Body(w http.ResponseWriter, r *http.Request, dst any) bool {
 	problem.WriteValidation(w, r, "The request body could not be read.",
 		[]problem.FieldError{{Pointer: "", Reason: "request body could not be read"}})
 	return false
+}
+
+// OptionalBody is Body for an operation whose request body may be left out.
+// It then leaves dst as it is and returns true.
+func OptionalBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+	// Content-Length does not settle it: it is unknown for a chunked request.
+	// Peek looks at the first byte without consuming it.
+	body := bufio.NewReader(r.Body)
+	if _, err := body.Peek(1); errors.Is(err, io.EOF) {
+		return true
+	}
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{body, r.Body}
+	return Body(w, r, dst)
 }
 
 // Amount is an integer amount in minor units, sent on the wire as a

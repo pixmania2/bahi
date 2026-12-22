@@ -540,8 +540,9 @@ would break it; that is the documented scaling limit of this design.
 
 ### 8.5 Two-phase, reversal, period close
 
-- **Commit / void.** Lock the pending entry's accounts in the same order as a posting, check that no entry
-  resolves it yet, then insert the `commit` or `void` entry and move the totals. Two racing resolutions
+- **Commit / void.** Take the shared ledger lock, answer `already-resolved` if an entry resolves it already,
+  and for a commit check its own date against the watermark. Lock the pending entry's accounts in the same
+  order as a posting, check again that no entry resolves it, then insert the `commit` or `void` entry and move the totals. Two racing resolutions
   serialise on the balance locks; the loser finds the resolution and gets `already-resolved`. The unique index
   on `resolves_entry_id` is the backstop if the check is ever wrong. Limits are not re-checked on commit:
   the amount was already counted when it was reserved.

@@ -39,6 +39,8 @@ func Routes(st *store.Store, log *slog.Logger) func(chi.Router) {
 		read.Get("/accounts/{account_id}/statement", h.getStatement)
 		write.Post("/entries", h.createEntry)
 		read.Get("/entries/{entry_id}", h.getEntry)
+		write.Post("/entries/{entry_id}/commit", h.commitEntry)
+		write.Post("/entries/{entry_id}/void", h.voidEntry)
 	}
 }
 

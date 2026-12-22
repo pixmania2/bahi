@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -17,7 +18,9 @@ import (
 
 // idempotency describes r for the store. canonical is the validated request,
 // a struct whose encoding does not depend on how the client wrote it: member
-// order, white space and the case of UUIDs make no difference (ADR-0003).
+// order, white space and the case of UUIDs make no difference (ADR-0003). The
+// path is lower-cased for the last of these: its only part that a client can
+// write in two ways is an id.
 //
 // Keys live for 7 days, so changing the encoding makes retries that span a
 // deployment fail with idempotency-key-reused. TestRequestHash pins it.
@@ -28,7 +31,7 @@ func idempotency(r *http.Request, tenant uuid.UUID, canonical any) (store.Idempo
 	}
 	// Neither a method nor an escaped path can contain a line break, so the
 	// three parts cannot run into each other.
-	text := r.Method + "\n" + r.URL.EscapedPath() + "\n" + string(body)
+	text := r.Method + "\n" + strings.ToLower(r.URL.EscapedPath()) + "\n" + string(body)
 	return store.Idempotency{
 		Tenant: tenant,
 		Key:    r.Header.Get(middleware.HeaderIdempotencyKey), // checked by the middleware
@@ -45,6 +48,8 @@ func (h *handlers) writeOutcome(w http.ResponseWriter, r *http.Request, op strin
 	case errors.Is(err, store.ErrKeyInProgress):
 		problem.Write(w, r, problem.IdempotencyKeyInProgress,
 			"Another request with this Idempotency-Key is being processed. Retry later with the same key.", nil)
+	case isNotFound(err):
+		problem.Write(w, r, problem.NotFound, notFoundDetail, nil)
 	case errors.Is(err, store.ErrLockTimeout):
 		h.log.WarnContext(r.Context(), "timed out waiting for a lock", slog.String("op", op), slog.String("error", err.Error()))
 		w.Header().Set("Retry-After", "1")
