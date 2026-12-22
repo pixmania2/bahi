@@ -141,6 +141,27 @@ func count(t *testing.T, sql string, args ...any) int {
 	return n
 }
 
+// plantAsset inserts an asset row directly, past the API's checks.
+func plantAsset(t *testing.T, tenant uuid.UUID, code, kind string, scale int) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := testdb.Pool(t, testdb.Owner).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }() // no-op after Commit
+	if _, err := tx.Exec(ctx, `select set_config('app.tenant_id', $1, true)`, tenant.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `insert into assets (tenant_id, code, kind, scale) values ($1, $2, $3, $4)`,
+		tenant, code, kind, scale); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func accountsBody(ledgerID uuid.UUID, accounts ...string) string {
 	return `{"ledger_id":"` + ledgerID.String() + `","accounts":[` + strings.Join(accounts, ",") + `]}`
 }
@@ -167,6 +188,7 @@ func TestCreateAsset(t *testing.T) {
 		`{"code":"XXQ","kind":"currency","scale":2}`:   "/code",
 		`{"code":"inr","kind":"currency","scale":2}`:   "/code",
 		`{"code":"INR","kind":"bond","scale":2}`:       "/kind",
+		`{"code":"INR","kind":"security","scale":0}`:   "/code", // ADR-0008
 	} {
 		t.Run(body, func(t *testing.T) {
 			wantPointers(t, c.call(http.MethodPost, "/v1/assets", body), ptr)
@@ -244,11 +266,12 @@ func TestCreateLedgerRejects(t *testing.T) {
 	c.other().newLedger("Taken", "")
 }
 
-// If the tenant registered INR as something else, the template cannot be
-// applied, and nothing of the ledger is left behind.
+// If INR is somehow stored as something else, the template cannot be
+// applied, and nothing of the ledger is left behind. The API refuses to
+// register such an asset, so the row is planted with SQL as bahi_owner.
 func TestTemplateAssetMismatch(t *testing.T) {
 	c := newChartClient(t)
-	ok[assetResponse](c, http.MethodPost, "/v1/assets", `{"code":"INR","kind":"security","scale":0}`, http.StatusCreated)
+	plantAsset(t, c.tenant, "INR", "security", 0)
 	wantPointers(t, c.call(http.MethodPost, "/v1/ledgers", `{"name":"L","template":"in-smb-trading"}`), "/template")
 	if n := count(t, `select count(*) from ledgers where tenant_id = $1`, c.tenant); n != 0 {
 		t.Errorf("%d ledgers left after a failed template, want 0", n)

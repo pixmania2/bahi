@@ -71,6 +71,8 @@ func (req createAssetRequest) toAsset() (money.Asset, fieldErrors) {
 		errs.add("/code", "must be 1 to 32 characters from A-Z, 0-9, '.', '_' and '-', starting with a letter or digit")
 	case errors.Is(err, money.ErrInvalidKind):
 		errs.add("/kind", "must be currency or security")
+	case errors.Is(err, money.ErrReservedCode):
+		errs.add("/code", "is a currency code and cannot name a security")
 	case errors.Is(err, money.ErrInvalidScale):
 		errs.add("/scale", "must be between 0 and 8")
 	case errors.Is(err, money.ErrUnknownCurrency):

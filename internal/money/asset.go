@@ -32,6 +32,7 @@ var (
 	ErrInvalidScale    = errors.New("money: asset scale must be between 0 and 8")
 	ErrUnknownCurrency = errors.New("money: currency code is not in the ISO 4217 table")
 	ErrCurrencyScale   = errors.New("money: currency scale disagrees with ISO 4217")
+	ErrReservedCode    = errors.New("money: currency code cannot name a security")
 )
 
 // Asset is what an account holds: a currency such as INR or a security such
@@ -74,7 +75,9 @@ func ParseKind(s string) (Kind, error) {
 
 // Validate reports the first problem with a, or nil. It checks the code's
 // shape against the contract, the kind, the scale range, and for a currency
-// that the code and scale match the ISO 4217 table.
+// that the code and scale match the ISO 4217 table. A security may not use a
+// code from that table: it could then have any scale, and no tenant may
+// register INR with the wrong scale (ADR-0008).
 func (a Asset) Validate() error {
 	if !ValidCode(a.Code) {
 		return fmt.Errorf("%w: %q", ErrInvalidCode, a.Code)
@@ -84,6 +87,11 @@ func (a Asset) Validate() error {
 	}
 	if a.Scale < MinScale || a.Scale > MaxScale {
 		return fmt.Errorf("%w: got %d", ErrInvalidScale, a.Scale)
+	}
+	if a.Kind == Security {
+		if _, taken := iso4217[a.Code]; taken {
+			return fmt.Errorf("%w: %q", ErrReservedCode, a.Code)
+		}
 	}
 	if a.Kind == Currency {
 		want, ok := iso4217[a.Code]
