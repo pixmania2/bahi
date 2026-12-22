@@ -74,7 +74,7 @@ func resolve(ctx context.Context, q *db.Queries, tenant uuid.UUID, kind ledger.K
 		return Entry{}, fmt.Errorf("store: ledger %s of entry %s was not found", ledgerID, pending.ID)
 	}
 	// An entry that is already resolved says so whatever the date, because no
-	// other date would help. This early check only decides which error wins;
+	// other date would help (spec W3-01, T5). This early check only decides which error wins;
 	// the one after the balance locks is the one that counts.
 	if err := checkUnresolved(ctx, q, in.Pending); err != nil {
 		return Entry{}, err
