@@ -435,7 +435,7 @@ machine-readable specifics. Rule for status codes: **422** when the request can 
 | `period-closed` | 409 | `effective_date` is on or before the watermark | `closed_through` |
 | `already-resolved` | 409 | Pending entry was already committed or voided | `resolved_by` |
 | `already-reversed` | 409 | Entry already has a reversal | `reversed_by` |
-| `duplicate-code` | 409 | Account code already used in this ledger | |
+| `duplicate-code` | 409 | Account code already used in this ledger, or asset code or ledger name already used by this tenant | |
 | `close-not-forward` | 422 | `closed_through` is on or before the current watermark | `closed_through` |
 | `close-in-future` | 409 | `closed_through` is later than today in Asia/Kolkata | `today` |
 | `retry-exhausted` | 503 | Optimistic or serializable strategy gave up; safe to retry with the same key | `Retry-After` header |

@@ -69,6 +69,31 @@ func TestServeStartsAndShutsDown(t *testing.T) {
 		}
 	}
 
+	// The business routes are wired: a key made by `bahi admin` creates a
+	// ledger from the chart template.
+	adminEnvironment := adminEnv(t)
+	code, out, errOut := admin(adminEnvironment, "create-key", "--tenant", mustCreateTenant(t, adminEnvironment).String(),
+		"--scopes", "ledger:write", "--label", "serve test")
+	if code != exitOK {
+		t.Fatalf("create-key exit %d: %s", code, errOut)
+	}
+	_, key := parseKeyOutput(t, out)
+	req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/v1/ledgers",
+		strings.NewReader(`{"name":"Books","template":"in-smb-trading"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Idempotency-Key", "serve-test-1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Errorf("POST /v1/ledgers: status %d, want 201", resp.StatusCode)
+	}
+
 	cancel()
 	select {
 	case code := <-done:

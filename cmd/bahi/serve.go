@@ -122,6 +122,7 @@ func serve(ctx context.Context, getenv func(string) string, stderr io.Writer, on
 			Logger: log,
 			Auth:   authn,
 			Ready:  pool.Ping,
+			Routes: api.Routes(st, log),
 		}),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
