@@ -466,27 +466,29 @@ calling back. Why this holds, and when it stops holding, is in §8.4.
 sequenceDiagram
     participant C as Client
     participant A as API
-    participant S as Store (one transaction, READ COMMITTED)
+    participant S as Store (READ COMMITTED)
     participant D as PostgreSQL
     C->>A: POST /v1/entries + Idempotency-Key
-    A->>A: authenticate, decode, build Entry (balance per asset, hash)
-    A->>S: Post(tenant, entry, key, request hash)
-    S->>D: BEGIN, set app.tenant_id (transaction-local)
-    S->>D: INSERT idempotency key ON CONFLICT DO NOTHING
-    S->>D: shared lock on the ledger, read close watermark
-    S->>D: SELECT account_balances FOR NO KEY UPDATE, ordered by account id
-    S->>S: check closed, asset, limits against locked rows
+    A->>A: authenticate, decode, validate, hash the request
+    A->>S: PostEntry(tenant, input, key, request hash)
+    S->>D: claim transaction: key in_progress with a lease, COMMIT
+    S->>D: BEGIN, set app.tenant_id (transaction-local), SAVEPOINT
+    S->>D: shared lock on the ledger, check external reference, read close watermark
+    S->>D: resolve accounts, SELECT account_balances FOR NO KEY UPDATE, ordered by account id
+    S->>S: build Entry (balance per asset, hash), check closed and limits against locked rows
     S->>D: INSERT entry + lines, UPDATE balances (version + 1)
-    S->>D: INSERT outbox row (last write)
-    S->>D: UPDATE idempotency key with response
+    S->>D: INSERT outbox row
+    S->>D: UPDATE idempotency key with response, if the lease is still ours
     S->>D: COMMIT (deferred balance trigger fires here)
-    S-->>A: entry
+    S-->>A: stored response
     A-->>C: 201 + entry
 ```
 
-Order matters in three places. The idempotency insert comes first so that a duplicate waits before doing
-any work. Balance rows are locked in ascending account id so that two entries sharing accounts cannot
-deadlock. The outbox insert comes after the balance rows are locked (§8.4).
+Order matters in three places. The claim comes first so that a duplicate is answered before doing any work.
+Balance rows are locked in ascending account id so that two entries sharing accounts cannot deadlock. The
+outbox insert comes after the balance rows are locked (§8.4). On a business error the work is rolled back to
+the savepoint and the problem is stored on the key instead. The full list of steps is
+`docs/specs/W3-01-posting-steps.md`.
 
 ### 8.2 Duplicate and concurrent duplicate
 
@@ -495,15 +497,18 @@ sequenceDiagram
     participant C1 as Client (attempt 1)
     participant C2 as Client (retry, same key)
     participant D as PostgreSQL
-    C1->>D: INSERT key K (uncommitted)
-    C2->>D: INSERT key K ON CONFLICT DO NOTHING
-    Note over C2,D: blocks on the unique index until attempt 1 ends
+    C1->>D: claim key K, COMMIT
+    C2->>D: claim key K
+    Note over C2,D: in progress, lease still running
+    D-->>C2: 409 idempotency-key-in-progress, at once
     alt attempt 1 commits
-        D-->>C2: 0 rows inserted
-        C2->>D: SELECT key K, then replay if the hash matches, else 409
-    else attempt 1 rolls back or its connection dies
-        D-->>C2: 1 row inserted
-        Note over C2: proceeds as the first request
+        C1->>D: entry and response, COMMIT
+        C2->>D: claim key K
+        D-->>C2: replay if the hash matches, else 409 idempotency-key-reused
+    else attempt 1 fails or its process dies
+        Note over D: the claim is released, or its lease runs out
+        C2->>D: claim key K
+        Note over C2: takes the key over and proceeds as the first request
     end
 ```
 
@@ -511,7 +516,7 @@ sequenceDiagram
 
 | Crash or fault point | State afterwards | What the client does | Outcome |
 |----------------------|------------------|----------------------|---------|
-| Before `COMMIT` reaches the server (process killed, connection cut) | Transaction rolled back; no key, no entry, no outbox row | Retries with the same key | Executes once |
+| Before `COMMIT` reaches the server (process killed, connection cut) | Transaction rolled back; no entry, no outbox row; the key is only claimed until its lease runs out | Retries with the same key | Executes once |
 | After `COMMIT` succeeded, before the response reached the client | Entry, key and outbox row all committed | Retries with the same key | Replay of the stored response |
 | `COMMIT` outcome unknown to the service (timeout on the commit itself) | Either of the two above | Service returns 5xx; client retries with the same key | One of the two above; never two entries |
 | Relay dies after publishing, before marking `published_at` | Row still unpublished | Relay republishes on restart | Duplicate event with the same `id`; consumers dedupe |

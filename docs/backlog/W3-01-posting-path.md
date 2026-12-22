@@ -51,10 +51,13 @@ Through the HTTP handler against Testcontainers:
 - Same key and body again → same body, `Idempotent-Replayed: true`, still one entry and one outbox row.
 - Same key, body with keys in a different order → replay. Same key, different amount → `409`.
 - Different key, same `external_ref` → `409 duplicate-external-ref` carrying the first entry's id.
-- Unbalanced → `422 unbalanced-entry` with asset and both sums; nothing stored, **no idempotency row**.
+- Unbalanced → `422 unbalanced-entry` with asset and both sums; no entry stored; the `422` is remembered under the key
+  (ADR-0003 option B).
 - Unknown account → `422`; account of another tenant → `422 unknown-account` (indistinguishable from unknown).
-- Limited account that would go negative → `409 limit-exceeded`; retry with the same key after funding → `201`.
-- 20 goroutines post with the **same** key → exactly one entry; all 20 responses have the same entry id.
+- Limited account that would go negative → `409 limit-exceeded`; retry with the same key after funding → the
+  same `409`, replayed; with a new key → `201` (ADR-0003 option B).
+- 20 goroutines post with the **same** key → exactly one entry. A request that arrives while the first is
+  running gets `409 idempotency-key-in-progress`; after retrying, all 20 have the same entry id.
 - 50 goroutines post distinct entries debiting one limited account funded for exactly 10 of them → exactly
   10 succeed, 40 get `409`, final balance is zero, no deadlock errors.
 - Entry dated on the watermark → `409 period-closed` (insert a `period_closes` row directly in the test).
