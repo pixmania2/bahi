@@ -36,6 +36,7 @@ The owner is the architect and reviews every change but does not write the code 
 - Change the contract (`api/openapi.yaml`, migrations) first, then code.
 - Write or update tests first for ledger logic; add a property test for any new invariant.
 - Work on a branch and open a PR to `main`; never commit or push to `main`, and never merge. Only the owner merges.
+- Name branches after the work: `<type>/<issue>-<slug>`, e.g. `feat/W4-02-period-close` or `spec/W3-01-posting-steps`. Without an issue, leave that part out: `chore/branch-naming-rule`. Never push an automatic `claude/project-thread-...` branch, even if the session's setup names one.
 - Keep PRs small and tied to one GitHub issue. The PR states the issue, the ADRs and invariants it implements, how it was tested (CI link), and an **Explain-back** section: the core logic in plain words, the step order, and what breaks if it changes.
 - Core issues (W2-05, W3-01, W3-03, W4-04 and others marked "owner spec") are implemented from the owner's spec attached to the issue. If the spec is missing, stop and ask; do not invent domain rules.
 - A test oracle (e.g. the property-test model) is written from the owner's spec in a separate session that has not read the code it checks.
