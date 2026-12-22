@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/pixmania2/bahi/internal/api/problem"
+	"github.com/pixmania2/bahi/internal/api/reqinfo"
 )
 
 // contextKey is unexported so no other package can read or overwrite the
@@ -49,6 +50,7 @@ func Middleware(a Authenticator, log *slog.Logger) func(http.Handler) http.Handl
 				problem.Write(w, r, problem.Internal, "", nil)
 				return
 			}
+			reqinfo.SetTenant(r.Context(), p.TenantID) // for the access log
 			next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))
 		})
 	}
