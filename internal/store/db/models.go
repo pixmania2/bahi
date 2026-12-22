@@ -54,11 +54,74 @@ type Asset struct {
 	CreatedAt time.Time
 }
 
+type Entry struct {
+	ID              uuid.UUID
+	TenantID        uuid.UUID
+	LedgerID        uuid.UUID
+	Kind            string
+	EffectiveDate   pgtype.Date
+	Description     pgtype.Text
+	ExternalSystem  pgtype.Text
+	ExternalID      pgtype.Text
+	ReversesEntryID pgtype.UUID
+	ResolvesEntryID pgtype.UUID
+	ContentHash     []byte
+	CreatedAt       time.Time
+	CreatedBy       string
+}
+
+type EntryLine struct {
+	TenantID      uuid.UUID
+	EntryID       uuid.UUID
+	LineNo        int32
+	AccountID     uuid.UUID
+	AssetCode     string
+	Direction     string
+	AmountMinor   int64
+	Book          string
+	EffectiveDate pgtype.Date
+}
+
+type IdempotencyKey struct {
+	TenantID       uuid.UUID
+	Key            string
+	RequestHash    []byte
+	Status         string
+	LeaseToken     uuid.UUID
+	LeaseUntil     time.Time
+	ResponseStatus pgtype.Int2
+	ResponseBody   []byte
+	EntryID        pgtype.UUID
+	CreatedAt      time.Time
+}
+
 type Ledger struct {
 	ID        uuid.UUID
 	TenantID  uuid.UUID
 	Name      string
 	CreatedAt time.Time
+}
+
+type Outbox struct {
+	Seq          int64
+	EventID      uuid.UUID
+	TenantID     uuid.UUID
+	Topic        string
+	PartitionKey string
+	Type         string
+	Subject      string
+	Traceparent  pgtype.Text
+	Payload      []byte
+	CreatedAt    time.Time
+	PublishedAt  pgtype.Timestamptz
+}
+
+type PeriodClose struct {
+	TenantID      uuid.UUID
+	LedgerID      uuid.UUID
+	ClosedThrough pgtype.Date
+	ClosedAt      time.Time
+	ClosedBy      string
 }
 
 type Tenant struct {

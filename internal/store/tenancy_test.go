@@ -30,9 +30,8 @@ const (
 )
 
 // rlsExempt lists the tables that have a tenant_id column but, by design,
-// no row-level security (ADR-0010, "Cross-tenant workers"). Neither exists
-// yet (W2-01, W2-04); they are named here so the catalog test needs no change
-// when they arrive.
+// no row-level security (ADR-0010, "Cross-tenant workers"; api_keys is read
+// before the tenant is known, W2-01).
 var rlsExempt = []string{"outbox", "api_keys"}
 
 // newStore returns a Store over the shared bahi_app pool.
@@ -46,14 +45,23 @@ func newStore(t *testing.T, cfg Config) *Store {
 }
 
 // tenantData is one tenant with a ledger, an INR asset and one account
-// (with its balance row), all created through the sqlc queries.
+// (with its balance row), all created through the sqlc queries, plus one
+// row in each journal table (an entry has two lines).
 type tenantData struct {
-	tenant, ledger, account uuid.UUID
+	tenant, ledger, account, entry uuid.UUID
+}
+
+// seededRows is how many rows of table seedTenant creates.
+func seededRows(table string) int {
+	if table == "entry_lines" {
+		return 2
+	}
+	return 1
 }
 
 func seedTenant(t *testing.T, s *Store) tenantData {
 	t.Helper()
-	d := tenantData{tenant: testdb.NewTenant(t), ledger: newID(t), account: newID(t)}
+	d := tenantData{tenant: testdb.NewTenant(t), ledger: newID(t), account: newID(t), entry: newID(t)}
 	err := s.InTenantTx(context.Background(), d.tenant, func(tx pgx.Tx) error {
 		ctx := context.Background()
 		q := db.New(tx)
@@ -67,6 +75,22 @@ func seedTenant(t *testing.T, s *Store) tenantData {
 			ID: d.account, LedgerID: d.ledger, Code: "1100", Name: "Bank",
 			AssetCode: "INR", Type: "asset", Flags: 1,
 		})
+		if err != nil {
+			return err
+		}
+		// Balance totals are not touched: these rows only need to exist.
+		if err := insertEntry(ctx, tx, d.tenant, testEntry{id: d.entry, ledger: d.ledger, kind: "post"}); err != nil {
+			return err
+		}
+		for i, direction := range []string{"D", "C"} {
+			if err := insertLine(ctx, tx, d.tenant, d.entry, i+1, testLine{d.account, "INR", direction, 100, "P"}); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, insertClose, d.tenant, d.ledger); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, insertClaim, d.tenant, newID(t))
 		return err
 	})
 	if err != nil {
@@ -74,6 +98,14 @@ func seedTenant(t *testing.T, s *Store) tenantData {
 	}
 	return d
 }
+
+// Raw inserts of one close and one claimed idempotency key.
+const (
+	insertClose = `insert into period_closes (tenant_id, ledger_id, closed_through, closed_at, closed_by)
+		values ($1, $2, '2026-02-28', clock_timestamp(), 'test')`
+	insertClaim = `insert into idempotency_keys (tenant_id, key, request_hash, status, lease_token, lease_until)
+		values ($1, 'seed-key', sha256('r'), 'in_progress', $2, now())`
+)
 
 // asTenant runs fn in InTenantTx for tenant and returns fn's error.
 func asTenant(t *testing.T, s *Store, tenant uuid.UUID, fn func(ctx context.Context, tx pgx.Tx) error) error {
@@ -159,8 +191,8 @@ func TestAttackReadOtherTenant(t *testing.T) {
 		// A filter that matches nothing must not be what hides B: a scan
 		// with no filter at all sees only A's rows.
 		for table, n := range countVisible(t, tx, tenantTables(t)) {
-			if n != 1 {
-				t.Errorf("A sees %d rows in %s, want 1 (its own)", n, table)
+			if want := seededRows(table); n != want {
+				t.Errorf("A sees %d rows in %s, want %d (its own)", n, table, want)
 			}
 		}
 		return nil
@@ -207,6 +239,19 @@ func TestAttackInsertWithOtherTenantID(t *testing.T) {
 			 values ($1, $2, false, false)`,
 			[]any{b.account, b.tenant},
 		},
+		"entries": {
+			`insert into entries (id, tenant_id, ledger_id, kind, effective_date, content_hash, created_at, created_by)
+			 values ($1, $2, $3, 'post', '2026-03-15', sha256('x'), now(), 'planted')`,
+			[]any{newID(t), b.tenant, b.ledger},
+		},
+		"entry_lines": {
+			`insert into entry_lines (tenant_id, entry_id, line_no, account_id, asset_code,
+			                          direction, amount_minor, book, effective_date)
+			 values ($1, $2, 3, $3, 'INR', 'D', 1, 'P', '2026-03-15')`,
+			[]any{b.tenant, b.entry, b.account},
+		},
+		"period_closes":    {insertClose, []any{b.tenant, b.ledger}},
+		"idempotency_keys": {insertClaim, []any{b.tenant, newID(t)}},
 	}
 	// Every tenant table must have a case here.
 	for _, table := range tenantTables(t) {
@@ -438,8 +483,8 @@ func TestNoSettingLeaksToNextUse(t *testing.T) {
 						t.Errorf("inside: tenant %q, lock_timeout %q, statement_timeout %q", tenant, lockT, stmtT)
 					}
 					for table, n := range countVisible(t, tx, tables) {
-						if n != 1 {
-							t.Errorf("inside: %s shows %d rows, want 1", table, n)
+						if want := seededRows(table); n != want {
+							t.Errorf("inside: %s shows %d rows, want %d", table, n, want)
 						}
 					}
 					if end == nil {
@@ -571,21 +616,19 @@ func TestEveryTenantTableHasForcedRLS(t *testing.T) {
 			}
 		})
 	}
-	t.Run("allow-listed table is skipped", func(t *testing.T) {
-		tx, err := owner.Begin(ctx)
+	t.Run("every exemption is still needed", func(t *testing.T) {
+		// An allow-listed table that has RLS after all, or no longer exists,
+		// should leave the list.
+		var n int
+		err := owner.QueryRow(ctx,
+			`select count(*) from pg_class
+			  where relnamespace = 'public'::regnamespace and relname = any($1) and not relrowsecurity`,
+			rlsExempt).Scan(&n)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		if _, err := tx.Exec(ctx, `create table outbox (id uuid primary key, tenant_id uuid not null)`); err != nil {
-			t.Fatal(err)
-		}
-		bad, err := unprotected(ctx, tx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(bad) != 0 {
-			t.Errorf("unprotected = %v, want none: outbox is RLS-exempt by design", bad)
+		if n != len(rlsExempt) {
+			t.Errorf("%d of the exempt tables %v exist without RLS, want all", n, rlsExempt)
 		}
 	})
 }
