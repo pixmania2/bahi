@@ -42,8 +42,8 @@ import (
 // MaxBodyBytes is the largest request body accepted: 1 MiB.
 const MaxBodyBytes = 1 << 20
 
-// maxErrors caps the number of entries in one validation-failed response.
-const maxErrors = 50
+// MaxErrors caps the number of entries in one validation-failed response.
+const MaxErrors = 50
 
 // Error is a request body that failed validation. Errors has at least one
 // entry.

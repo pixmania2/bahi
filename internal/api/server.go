@@ -28,7 +28,7 @@ type Config struct {
 	Ready func(context.Context) error
 	// Routes registers the business routes on the /v1 router, which has
 	// already applied authentication and the Idempotency-Key check.
-	// Nil in W2-02; W2-03 onwards fill it in.
+	// `bahi serve` passes Routes(store, logger).
 	Routes func(v1 chi.Router)
 }
 
@@ -90,8 +90,8 @@ func notFound(w http.ResponseWriter, r *http.Request) {
 	problem.Write(w, r, problem.NotFound, "", nil)
 }
 
-// writeJSON sends v as an application/json response. It is used only for
-// the health endpoints; business responses get their own encoder later.
+// writeJSON sends v as an application/json response. no-store keeps ledger
+// data out of shared caches.
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")

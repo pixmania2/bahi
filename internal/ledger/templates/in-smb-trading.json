@@ -1,0 +1,23 @@
+{
+  "accounts": [
+    {"code": "1000", "name": "Cash in hand", "type": "asset", "asset": "INR", "flags": []},
+    {"code": "1010", "name": "Bank account", "type": "asset", "asset": "INR", "flags": []},
+    {"code": "1200", "name": "Stock", "type": "asset", "asset": "INR", "flags": []},
+    {"code": "1310", "name": "Input CGST", "type": "asset", "asset": "INR", "flags": []},
+    {"code": "1311", "name": "Input SGST", "type": "asset", "asset": "INR", "flags": []},
+    {"code": "1312", "name": "Input IGST", "type": "asset", "asset": "INR", "flags": []},
+    {"code": "1999", "name": "Suspense", "type": "asset", "asset": "INR", "flags": []},
+    {"code": "2310", "name": "Output CGST", "type": "liability", "asset": "INR", "flags": []},
+    {"code": "2311", "name": "Output SGST", "type": "liability", "asset": "INR", "flags": []},
+    {"code": "2312", "name": "Output IGST", "type": "liability", "asset": "INR", "flags": []},
+    {"code": "3000", "name": "Capital and opening balances", "type": "equity", "asset": "INR", "flags": []},
+    {"code": "4000", "name": "Sales", "type": "income", "asset": "INR", "flags": []},
+    {"code": "4010", "name": "Sales returns", "type": "income", "asset": "INR", "flags": []},
+    {"code": "4100", "name": "Charges recovered from parties", "type": "income", "asset": "INR", "flags": []},
+    {"code": "4200", "name": "Discount received", "type": "income", "asset": "INR", "flags": []},
+    {"code": "5000", "name": "Cost of goods sold", "type": "expense", "asset": "INR", "flags": []},
+    {"code": "5100", "name": "Stock written off", "type": "expense", "asset": "INR", "flags": []},
+    {"code": "5200", "name": "Discount allowed", "type": "expense", "asset": "INR", "flags": []},
+    {"code": "5900", "name": "Round off", "type": "expense", "asset": "INR", "flags": []}
+  ]
+}

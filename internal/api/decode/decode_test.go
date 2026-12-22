@@ -222,8 +222,8 @@ func TestErrorCap(t *testing.T) {
 	}
 	b.WriteString(`}`)
 	var r request
-	if n := len(errorsOf(t, b.String(), &r)); n != maxErrors {
-		t.Errorf("%d errors, want the cap %d", n, maxErrors)
+	if n := len(errorsOf(t, b.String(), &r)); n != MaxErrors {
+		t.Errorf("%d errors, want the cap %d", n, MaxErrors)
 	}
 }
 

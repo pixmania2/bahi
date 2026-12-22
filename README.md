@@ -19,6 +19,9 @@ Double-entry ledger service with bank reconciliation, in Go on PostgreSQL 16. De
 9. `go run ./cmd/bahi serve` starts the HTTP API on `BAHI_HTTP_ADDR` (default `:8081`), connecting as `bahi_app`
    with `BAHI_APP_DATABASE_URL`; it also needs `BAHI_KEY_PEPPER`. `curl localhost:8081/healthz` (process up) and
    `curl localhost:8081/readyz` (database reachable). Ctrl-C or SIGTERM shuts it down gracefully. Logs are JSON on stderr.
+10. Create a ledger with the Indian trading chart (19 accounts), using a key with `ledger:write`:
+   `curl -X POST localhost:8081/v1/ledgers -H "Authorization: Bearer $KEY" -H "Idempotency-Key: $(uuidgen)" -d '{"name":"Books","template":"in-smb-trading"}'`.
+   `POST /v1/assets` and `POST /v1/accounts` register assets and add accounts; `GET /v1/ledgers/{id}` and `GET /v1/accounts/{id}` read them back.
 
 ## Tests
 

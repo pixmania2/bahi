@@ -33,6 +33,38 @@ func (q *Queries) GetAccount(ctx context.Context, id uuid.UUID) (Account, error)
 	return i, err
 }
 
+const getAccountWithClosed = `-- name: GetAccountWithClosed :one
+SELECT accounts.id, accounts.tenant_id, accounts.ledger_id, accounts.code, accounts.name, accounts.asset_code, accounts.type, accounts.flags, accounts.created_at, account_balances.closed
+FROM accounts
+JOIN account_balances ON account_balances.account_id = accounts.id
+WHERE accounts.id = $1
+`
+
+type GetAccountWithClosedRow struct {
+	Account Account
+	Closed  bool
+}
+
+// GetAccountWithClosed reads an account and its closed state, which lives
+// on the balance row (design §6.1: static and mutable state are split).
+func (q *Queries) GetAccountWithClosed(ctx context.Context, id uuid.UUID) (GetAccountWithClosedRow, error) {
+	row := q.db.QueryRow(ctx, getAccountWithClosed, id)
+	var i GetAccountWithClosedRow
+	err := row.Scan(
+		&i.Account.ID,
+		&i.Account.TenantID,
+		&i.Account.LedgerID,
+		&i.Account.Code,
+		&i.Account.Name,
+		&i.Account.AssetCode,
+		&i.Account.Type,
+		&i.Account.Flags,
+		&i.Account.CreatedAt,
+		&i.Closed,
+	)
+	return i, err
+}
+
 const getAsset = `-- name: GetAsset :one
 SELECT tenant_id, code, kind, scale, created_at FROM assets WHERE code = $1
 `
@@ -153,6 +185,102 @@ func (q *Queries) InsertAccount(ctx context.Context, arg InsertAccountParams) (I
 	return i, err
 }
 
+const insertAccounts = `-- name: InsertAccounts :many
+WITH input AS (
+    SELECT unnest($1::uuid[])         AS id,
+           unnest($2::text[])       AS code,
+           unnest($3::text[])       AS name,
+           unnest($4::text[]) AS asset_code,
+           unnest($5::text[])       AS type,
+           unnest($6::integer[])    AS flags
+), account AS (
+    INSERT INTO accounts (id, tenant_id, ledger_id, code, name, asset_code, type, flags)
+    SELECT input.id, (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid),
+           $7, input.code, input.name, input.asset_code, input.type, input.flags
+    FROM input
+    ORDER BY input.code
+    ON CONFLICT (ledger_id, code) DO NOTHING
+    RETURNING id, tenant_id, ledger_id, code, name, asset_code, type, flags, created_at
+), balance AS (
+    INSERT INTO account_balances (account_id, tenant_id, limit_debits, limit_credits)
+    SELECT account.id, account.tenant_id, (account.flags & 1) <> 0, (account.flags & 2) <> 0
+    FROM account
+)
+SELECT id, tenant_id, ledger_id, code, name, asset_code, type, flags, created_at FROM account
+`
+
+type InsertAccountsParams struct {
+	Ids        []uuid.UUID
+	Codes      []string
+	Names      []string
+	AssetCodes []string
+	Types      []string
+	Flags      []int32
+	LedgerID   uuid.UUID
+}
+
+type InsertAccountsRow struct {
+	ID        uuid.UUID
+	TenantID  uuid.UUID
+	LedgerID  uuid.UUID
+	Code      string
+	Name      string
+	AssetCode string
+	Type      string
+	Flags     int32
+	CreatedAt time.Time
+}
+
+// InsertAccounts inserts many accounts of one ledger, each with its balance
+// row, in one statement. The arrays are parallel: element i of each
+// describes account i (several unnest calls in one SELECT list advance
+// together).
+//
+// A code the ledger already uses is skipped, not an error, and is missing
+// from the returned rows; the caller compares and rolls back. That way one
+// statement both inserts and names every duplicate, with no gap between a
+// check and the insert for another transaction to slip into.
+//
+// Rows are inserted in code order so that two requests with overlapping
+// codes wait for each other in the same order and cannot deadlock.
+func (q *Queries) InsertAccounts(ctx context.Context, arg InsertAccountsParams) ([]InsertAccountsRow, error) {
+	rows, err := q.db.Query(ctx, insertAccounts,
+		arg.Ids,
+		arg.Codes,
+		arg.Names,
+		arg.AssetCodes,
+		arg.Types,
+		arg.Flags,
+		arg.LedgerID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []InsertAccountsRow
+	for rows.Next() {
+		var i InsertAccountsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.LedgerID,
+			&i.Code,
+			&i.Name,
+			&i.AssetCode,
+			&i.Type,
+			&i.Flags,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const insertAsset = `-- name: InsertAsset :one
 INSERT INTO assets (tenant_id, code, kind, scale)
 VALUES ((SELECT nullif(current_setting('app.tenant_id', true), '')::uuid), $1, $2, $3)
@@ -178,6 +306,26 @@ func (q *Queries) InsertAsset(ctx context.Context, arg InsertAssetParams) (Asset
 	return i, err
 }
 
+const insertAssetIfAbsent = `-- name: InsertAssetIfAbsent :exec
+INSERT INTO assets (tenant_id, code, kind, scale)
+VALUES ((SELECT nullif(current_setting('app.tenant_id', true), '')::uuid), $1, $2, $3)
+ON CONFLICT (tenant_id, code) DO NOTHING
+`
+
+type InsertAssetIfAbsentParams struct {
+	Code  string
+	Kind  string
+	Scale int16
+}
+
+// InsertAssetIfAbsent registers an asset unless the tenant already has one
+// with that code. If another transaction is registering the same code, it
+// waits for that transaction and then does nothing.
+func (q *Queries) InsertAssetIfAbsent(ctx context.Context, arg InsertAssetIfAbsentParams) error {
+	_, err := q.db.Exec(ctx, insertAssetIfAbsent, arg.Code, arg.Kind, arg.Scale)
+	return err
+}
+
 const insertLedger = `-- name: InsertLedger :one
 INSERT INTO ledgers (id, tenant_id, name)
 VALUES ($1, (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid), $2)
@@ -199,4 +347,30 @@ func (q *Queries) InsertLedger(ctx context.Context, arg InsertLedgerParams) (Led
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const registeredAssetCodes = `-- name: RegisteredAssetCodes :many
+SELECT code FROM assets WHERE code = ANY($1::text[])
+`
+
+// RegisteredAssetCodes returns which of the given codes the tenant has
+// registered.
+func (q *Queries) RegisteredAssetCodes(ctx context.Context, codes []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, registeredAssetCodes, codes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var code string
+		if err := rows.Scan(&code); err != nil {
+			return nil, err
+		}
+		items = append(items, code)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

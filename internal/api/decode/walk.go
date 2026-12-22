@@ -34,7 +34,7 @@ type walker struct {
 }
 
 func (w *walker) fail(ptr, reason string) {
-	if len(w.errs) < maxErrors {
+	if len(w.errs) < MaxErrors {
 		w.errs = append(w.errs, problem.FieldError{Pointer: ptr, Reason: reason})
 	}
 }

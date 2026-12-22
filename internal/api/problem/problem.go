@@ -57,7 +57,7 @@ var (
 	PeriodClosed             = Problem{"period-closed", http.StatusConflict, "Period is closed"}
 	AlreadyResolved          = Problem{"already-resolved", http.StatusConflict, "Pending entry already resolved"}
 	AlreadyReversed          = Problem{"already-reversed", http.StatusConflict, "Entry already reversed"}
-	DuplicateCode            = Problem{"duplicate-code", http.StatusConflict, "Account code already used"}
+	DuplicateCode            = Problem{"duplicate-code", http.StatusConflict, "Code or name already used"}
 	CloseNotForward          = Problem{"close-not-forward", http.StatusUnprocessableEntity, "Close date does not move the period forward"}
 	CloseInFuture            = Problem{"close-in-future", http.StatusConflict, "Close date is in the future"}
 	RetryExhausted           = Problem{"retry-exhausted", http.StatusServiceUnavailable, "Retries exhausted"}
