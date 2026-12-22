@@ -1,6 +1,7 @@
 // Package ledger is the pure domain core: entry construction, the per-asset
-// balance check, flag rules and the content hash. It never touches the
-// database (design §5).
+// balance check, limit rules and the content hash. It never touches the
+// database or HTTP (design §5); a test checks its imports.
 //
-// Implemented by W2-05 from the owner's spec in docs/specs/W2-05-domain-rules.md.
+// It implements the owner's spec, docs/specs/W2-05-domain-rules.md. Comments
+// such as "V5" or "A7" are the ids of that spec's rules.
 package ledger
