@@ -69,7 +69,7 @@ Output: the new rows, or an error. `Apply` changes nothing on error.
 | Id | Rule |
 |----|------|
 | H1 | `content_hash` = SHA-256 over a canonical byte encoding of the entry. It is computed once, before insert, and never changes (invariant 8). `bahi verify` recomputes it. |
-| H2 | Encoding: the ASCII prefix `bahi-entry-v1`, then each field in the order below. A UUID is its 16 raw bytes; an integer is 8 bytes big-endian; a string or optional field is a 4-byte big-endian length followed by UTF-8 bytes (length 0 for absent). Length prefixes make the encoding unambiguous without escaping. |
+| H2 | Encoding: the ASCII prefix `bahi-entry-v1`, then each field in the order below. A UUID is its 16 raw bytes; an integer is 8 bytes big-endian; a string or optional field is a 4-byte big-endian length followed by UTF-8 bytes (length 0 for absent). An optional UUID (`reverses_entry_id`, `resolves_entry_id`) is length 16 followed by its 16 raw bytes, or length 0 for absent *(owner decision, 2026-12-22)*. Length prefixes make the encoding unambiguous without escaping. |
 | H3 | Header fields, in order: `id`, `ledger_id`, `kind`, `effective_date` (as `YYYY-MM-DD`), `description`, `external_ref.system`, `external_ref.id`, `reverses_entry_id`, `resolves_entry_id`. |
 | H4 | Then the line count, then each line in `line_no` order: `line_no`, `account_id`, `asset`, `direction` (`D` or `C`), `amount_minor`. |
 | H5 | **Not** hashed: `created_at`, `created_by`, `content_hash` itself, account codes (the id is enough). *(Proposal; see S3.)* |
