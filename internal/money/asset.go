@@ -76,7 +76,7 @@ func ParseKind(s string) (Kind, error) {
 // shape against the contract, the kind, the scale range, and for a currency
 // that the code and scale match the ISO 4217 table.
 func (a Asset) Validate() error {
-	if !validCode(a.Code) {
+	if !ValidCode(a.Code) {
 		return fmt.Errorf("%w: %q", ErrInvalidCode, a.Code)
 	}
 	if _, err := ParseKind(string(a.Kind)); err != nil {
@@ -97,10 +97,11 @@ func (a Asset) Validate() error {
 	return nil
 }
 
-// validCode matches the contract's AssetCode pattern ^[A-Z0-9][A-Z0-9._-]{0,31}$
-// without a regular expression: 1 to 32 bytes of upper-case ASCII letters,
+// ValidCode reports whether code has the shape of an asset code. It matches
+// the contract's AssetCode pattern ^[A-Z0-9][A-Z0-9._-]{0,31}$ without a
+// regular expression: 1 to 32 bytes of upper-case ASCII letters,
 // digits, '.', '_' or '-', starting with a letter or digit.
-func validCode(code string) bool {
+func ValidCode(code string) bool {
 	if len(code) == 0 || len(code) > maxCodeLen {
 		return false
 	}
