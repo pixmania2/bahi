@@ -61,8 +61,8 @@ func reverse(ctx context.Context, q *db.Queries, tenant uuid.UUID, in ReverseInp
 		return Entry{}, fmt.Errorf("store: ledger %s of entry %s was not found", ledgerID, original.ID)
 	}
 	// An entry that is already reversed says so whatever the date, because no
-	// other date would help. This early check only decides which error wins;
-	// the one after the balance locks is the one that counts.
+	// other date would help (spec W2-05, X2). This early check only decides
+	// which error wins; the one after the balance locks is the one that counts.
 	if err := checkUnreversed(ctx, q, in.Original); err != nil {
 		return Entry{}, err
 	}
