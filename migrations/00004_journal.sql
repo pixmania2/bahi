@@ -6,14 +6,16 @@
 -- commit and void as entries, balance enforced by the database), ADR-0010
 -- (tenancy), ADR-0011 (close watermark).
 --
--- The three trigger functions, in one sentence each:
+-- The four trigger functions, in one sentence each:
 --   * journal_immutable     refuses UPDATE, DELETE and TRUNCATE on the journal.
 --   * entries_check_lines   at COMMIT, refuses an entry whose lines do not
 --                           balance per asset, or are wrong for its kind.
+--   * entry_lines_sealed    refuses a line for an entry that an earlier
+--                           transaction created.
 --   * period_closes_forward refuses a close that does not move the watermark
 --                           forward.
 --
--- All three run with the rights of the role that fired them (no SECURITY
+-- All four run with the rights of the role that fired them (no SECURITY
 -- DEFINER, ADR-0010), so row-level security applies inside them too. They
 -- name tables with the public. prefix, because otherwise a temporary table of
 -- the same name would be read instead.
@@ -39,6 +41,11 @@ CREATE TABLE entries (
     content_hash      bytea       NOT NULL CHECK (octet_length(content_hash) = 32), -- SHA-256
     created_at        timestamptz NOT NULL, -- no default, see the header comment
     created_by        text        NOT NULL,
+    -- The transaction that created the entry, read by entry_lines_sealed.
+    -- Never set it in an INSERT. It is bookkeeping, not business data: it is
+    -- not part of content_hash and means nothing after a restore into another
+    -- database cluster.
+    created_xid       xid8        NOT NULL DEFAULT pg_current_xact_id(),
     UNIQUE (tenant_id, id), -- target of the composite foreign keys below
     FOREIGN KEY (tenant_id, ledger_id)         REFERENCES ledgers (tenant_id, id),
     FOREIGN KEY (tenant_id, reverses_entry_id) REFERENCES entries (tenant_id, id),
@@ -228,7 +235,43 @@ CREATE CONSTRAINT TRIGGER entries_check_lines
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION entries_check_lines();
 
--- Trigger 3: a close only moves forward (ADR-0011). It does not order a close
+-- Trigger 3: a committed entry is sealed (owner decision, 2026-12-22).
+--
+-- Trigger 2 fires when an entry is inserted, so it never sees a line that a
+-- later transaction adds. This one accepts lines only in the transaction that
+-- created their entry. pg_current_xact_id() is the top-level transaction's
+-- id, so savepoints (spec W3-01, step P2) make no difference.
+--
+-- It fires once per INSERT statement and reads all of that statement's rows
+-- from new_lines. An entry of another tenant is hidden here by row-level
+-- security; the foreign key refuses that line.
+
+-- +goose StatementBegin
+CREATE FUNCTION entry_lines_sealed() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    sealed uuid;
+BEGIN
+    SELECT e.id INTO sealed
+      FROM new_lines l
+      JOIN public.entries e ON e.id = l.entry_id
+     WHERE e.created_xid <> pg_current_xact_id()
+     LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION 'entry % is already committed and cannot get new lines', sealed
+            USING ERRCODE = 'restrict_violation', CONSTRAINT = 'entry_lines_sealed';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+-- +goose StatementEnd
+
+CREATE TRIGGER entry_lines_sealed
+    AFTER INSERT ON entry_lines
+    REFERENCING NEW TABLE AS new_lines
+    FOR EACH STATEMENT EXECUTE FUNCTION entry_lines_sealed();
+
+-- Trigger 4: a close only moves forward (ADR-0011). It does not order a close
 -- against postings or against another close; the ledger's advisory lock does
 -- that (W3-01, W4-02).
 
@@ -297,5 +340,6 @@ DROP TABLE period_closes;
 DROP TABLE entry_lines;
 DROP TABLE entries;
 DROP FUNCTION period_closes_forward();
+DROP FUNCTION entry_lines_sealed();
 DROP FUNCTION entries_check_lines();
 DROP FUNCTION journal_immutable();

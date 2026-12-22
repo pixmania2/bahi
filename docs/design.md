@@ -246,6 +246,7 @@ entries        (id uuid pk, tenant_id, ledger_id,
                 external_system text, external_id text,
                 reverses_entry_id uuid, resolves_entry_id uuid,
                 content_hash bytea not null, created_at timestamptz, created_by text,
+                created_xid xid8 not null default pg_current_xact_id(),  -- lines are accepted only in this transaction
                 unique (tenant_id, id))
 -- unique (ledger_id, external_system, external_id) where external_id is not null
 -- unique (tenant_id, resolves_entry_id) where resolves_entry_id is not null   => a pending entry is resolved at most once

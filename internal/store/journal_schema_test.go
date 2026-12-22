@@ -17,7 +17,7 @@ import (
 // They run SQL directly as bahi_app, because the Go code that writes entries
 // arrives in W3-01.
 
-// restrictViolation is the SQLSTATE of the append-only trigger.
+// restrictViolation is the SQLSTATE of the append-only and seal triggers.
 const restrictViolation = "23001"
 
 // testDate is the effective date of test entries unless a test sets another.
@@ -478,22 +478,58 @@ func TestAttackJournalReferences(t *testing.T) {
 	})
 }
 
-// Found while writing these tests, raised as a question in the W2-04 pull
-// request: the balance trigger fires when an ENTRY is inserted, so a line
-// added to an already committed entry by a later transaction is not checked.
-// The entry is then unbalanced and nothing in the database refuses it.
-//
-// This test pins today's behaviour. If the owner decides to close the gap,
-// it changes to expect an error.
-func TestKnownGapLineAddedAfterCommit(t *testing.T) {
+// A committed entry is sealed: a later transaction cannot add lines to it,
+// not even a pair that balances. (Owner decision on the W2-04 pull request.)
+func TestCommittedEntryIsSealed(t *testing.T) {
 	f := newJournalFixture(t)
+	s := newStore(t, Config{})
 	e := f.entry(t, "post")
 	mustWriteEntry(t, f.tenant, e, f.inr(100, "P")...)
 
+	for name, lines := range map[string][]testLine{
+		"one line":        f.inr(50, "P")[:1],
+		"a balanced pair": f.inr(50, "P"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := asTenant(t, s, f.tenant, func(ctx context.Context, tx pgx.Tx) error {
+				for i, l := range lines {
+					if err := insertLine(ctx, tx, f.tenant, e.id, 3+i, l); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			wantConstraint(t, err, restrictViolation, "entry_lines_sealed")
+		})
+	}
+}
+
+// The seal compares top-level transactions, so an entry and its lines may be
+// written under different savepoints, as the posting path will do (spec
+// W3-01, step P2).
+func TestSealAllowsSavepoints(t *testing.T) {
+	f := newJournalFixture(t)
+	e := f.entry(t, "post")
 	err := asTenant(t, newStore(t, Config{}), f.tenant, func(ctx context.Context, tx pgx.Tx) error {
-		return insertLine(ctx, tx, f.tenant, e.id, 3, testLine{f.bank, "INR", "D", 50, "P"})
+		// Begin on a pgx.Tx creates a savepoint; Commit releases it.
+		sp, err := tx.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		if err := insertEntry(ctx, sp, f.tenant, e); err != nil {
+			return err
+		}
+		if err := sp.Commit(ctx); err != nil {
+			return err
+		}
+		for i, l := range f.inr(100, "P") {
+			if err := insertLine(ctx, tx, f.tenant, e.id, i+1, l); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
-		t.Fatalf("late line: %v; the gap is closed, update this test", err)
+		t.Fatal(err)
 	}
 }

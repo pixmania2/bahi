@@ -68,6 +68,7 @@ type Entry struct {
 	ContentHash     []byte
 	CreatedAt       time.Time
 	CreatedBy       string
+	CreatedXid      pgtype.Uint64
 }
 
 type EntryLine struct {
