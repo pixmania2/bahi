@@ -424,8 +424,8 @@ machine-readable specifics. Rule for status codes: **422** when the request can 
 | `forbidden` | 403 | Principal lacks the scope (e.g. `SYSTEM_ONLY` account) | |
 | `not-found` | 404 | Unknown id, **or an id that belongs to another tenant** | |
 | `unbalanced-entry` | 422 | Debits and credits differ for an asset | `asset`, `debits_minor`, `credits_minor` |
-| `invalid-entry` | 422 | Fewer than two lines, zero amount, too many lines, accounts in different ledgers | |
-| `unknown-account` | 422 | Line refers to an account that does not exist in the ledger | `line_no` |
+| `invalid-entry` | 422 | Fewer than two lines, too many lines, amounts that take a sum or an account total past `int64` | |
+| `unknown-account` | 422 | Line refers to an account that does not exist in the ledger, or that is in another ledger | `line_no` |
 | `not-pending` | 422 | Commit or void of an entry that is not of kind `pending` | |
 | `not-reversible` | 422 | Reverse of a pending, void or reversal entry | |
 | `idempotency-key-reused` | 409 | Same key, different request | |
