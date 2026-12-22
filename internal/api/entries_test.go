@@ -355,7 +355,6 @@ func TestPostEntryValidation(t *testing.T) {
 	good := []string{line("1000", "debit", 1), line("4000", "credit", 1)}
 	valid := b.body("", good...)
 	for name, tc := range map[string]struct{ body, pointer string }{
-		"pending":          {strings.Replace(valid, `"post"`, `"pending"`, 1), "/mode"},
 		"mode":             {strings.Replace(valid, `"post"`, `"commit"`, 1), "/mode"},
 		"date":             {strings.Replace(valid, "2026-04-01", "2026-02-29", 1), "/effective_date"},
 		"ledger":           {strings.Replace(valid, b.ledger.String(), "x", 1), "/ledger_id"},
@@ -475,14 +474,27 @@ func TestUnstoredOutcomes(t *testing.T) {
 	}
 }
 
+// The contract's table of kinds and statuses.
 func TestEntryStatus(t *testing.T) {
-	e := store.Entry{}
-	if s := toEntryResponse(e).Status; s != "posted" {
-		t.Errorf("status = %q, want posted", s)
-	}
-	e.ReversedBy = ledger.EntryID{1}
-	if s := toEntryResponse(e).Status; s != "reversed" {
-		t.Errorf("status = %q, want reversed", s)
+	later := ledger.EntryID{1}
+	for _, tc := range []struct {
+		entry        ledger.Entry
+		resolvedKind ledger.Kind
+		want         string
+	}{
+		{ledger.Entry{Kind: ledger.KindPost}, "", "posted"},
+		{ledger.Entry{Kind: ledger.KindPost, ReversedBy: later}, "", "reversed"},
+		{ledger.Entry{Kind: ledger.KindPending}, "", "pending"},
+		{ledger.Entry{Kind: ledger.KindPending, ResolvedBy: later}, ledger.KindCommit, "committed"},
+		{ledger.Entry{Kind: ledger.KindPending, ResolvedBy: later}, ledger.KindVoid, "voided"},
+		{ledger.Entry{Kind: ledger.KindCommit}, "", "posted"},
+		{ledger.Entry{Kind: ledger.KindCommit, ReversedBy: later}, "", "reversed"},
+		{ledger.Entry{Kind: ledger.KindVoid}, "", "void"},
+	} {
+		if got := toEntryResponse(store.Entry{Entry: tc.entry, ResolvedKind: tc.resolvedKind}).Status; got != tc.want {
+			t.Errorf("%s resolved by %q, reversed %v: status = %q, want %q",
+				tc.entry.Kind, tc.resolvedKind, !tc.entry.ReversedBy.IsZero(), got, tc.want)
+		}
 	}
 }
 

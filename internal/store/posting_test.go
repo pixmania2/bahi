@@ -460,16 +460,21 @@ func TestOppositeOrdersDoNotDeadlock(t *testing.T) {
 	p.checkBooks()
 }
 
-// checkBooks compares every balance row with the lines (invariant 3) and
-// recomputes every content hash from what is stored (invariant 8).
+// checkBooks compares every balance row with the lines (invariant 3): posted
+// totals with the posted book, pending totals with the entries still open. An
+// entry raises the version of each account it touches by one; a void touches
+// the accounts of the entry it resolves. checkBooks also recomputes every content hash from what is stored (invariant 8).
 func (p poster) checkBooks() {
 	p.t.Helper()
 	if n := query[int](p.t, `select count(*) from account_balances b where tenant_id = $1 and
-		(debits_posted, credits_posted, version) not in (
-			select coalesce(sum(amount_minor) filter (where direction = 'D'), 0)::bigint,
-			       coalesce(sum(amount_minor) filter (where direction = 'C'), 0)::bigint,
-			       count(distinct entry_id)
-			  from entry_lines where account_id = b.account_id)`, p.tenant); n != 0 {
+		(debits_posted, credits_posted, debits_pending, credits_pending, version) not in (
+			select coalesce(sum(amount_minor) filter (where book = 'P' and direction = 'D'), 0)::bigint,
+			       coalesce(sum(amount_minor) filter (where book = 'P' and direction = 'C'), 0)::bigint,
+			       coalesce(sum(amount_minor) filter (where book = 'N' and direction = 'D' and r.id is null), 0)::bigint,
+			       coalesce(sum(amount_minor) filter (where book = 'N' and direction = 'C' and r.id is null), 0)::bigint,
+			       count(distinct entry_id) + count(distinct r.id) filter (where r.kind = 'void')
+			  from entry_lines l left join entries r on r.resolves_entry_id = l.entry_id
+			 where account_id = b.account_id)`, p.tenant); n != 0 {
 		p.t.Errorf("%d balance rows disagree with their lines", n)
 	}
 	ids, err := pgx.CollectRows(mustRows(p.t, `select id from entries where tenant_id = $1`, p.tenant), pgx.RowTo[uuid.UUID])

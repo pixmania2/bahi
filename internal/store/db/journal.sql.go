@@ -55,15 +55,18 @@ func (q *Queries) EntryIDByExternalRef(ctx context.Context, arg EntryIDByExterna
 }
 
 const getEntry = `-- name: GetEntry :one
-SELECT e.id, e.tenant_id, e.ledger_id, e.kind, e.effective_date, e.description, e.external_system, e.external_id, e.reverses_entry_id, e.resolves_entry_id, e.content_hash, e.created_at, e.created_by, e.created_xid, r.id AS reversed_by
+SELECT e.id, e.tenant_id, e.ledger_id, e.kind, e.effective_date, e.description, e.external_system, e.external_id, e.reverses_entry_id, e.resolves_entry_id, e.content_hash, e.created_at, e.created_by, e.created_xid, r.id AS reversed_by, s.id AS resolved_by, s.kind AS resolved_kind
 FROM entries AS e
 LEFT JOIN entries AS r ON r.tenant_id = e.tenant_id AND r.reverses_entry_id = e.id
+LEFT JOIN entries AS s ON s.tenant_id = e.tenant_id AND s.resolves_entry_id = e.id
 WHERE e.id = $1
 `
 
 type GetEntryRow struct {
-	Entry      Entry
-	ReversedBy pgtype.UUID
+	Entry        Entry
+	ReversedBy   pgtype.UUID
+	ResolvedBy   pgtype.UUID
+	ResolvedKind pgtype.Text
 }
 
 func (q *Queries) GetEntry(ctx context.Context, id uuid.UUID) (GetEntryRow, error) {
@@ -85,6 +88,8 @@ func (q *Queries) GetEntry(ctx context.Context, id uuid.UUID) (GetEntryRow, erro
 		&i.Entry.CreatedBy,
 		&i.Entry.CreatedXid,
 		&i.ReversedBy,
+		&i.ResolvedBy,
+		&i.ResolvedKind,
 	)
 	return i, err
 }
@@ -139,7 +144,7 @@ INSERT INTO entries (id, tenant_id, ledger_id, kind, effective_date, description
 VALUES ($1, (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid), $2, $3, $4,
         $5, $6, $7, $8, $9, $10,
         $11, $12)
-ON CONFLICT (ledger_id, external_system, external_id) WHERE external_id IS NOT NULL DO NOTHING
+ON CONFLICT DO NOTHING
 `
 
 type InsertEntryParams struct {
@@ -157,9 +162,11 @@ type InsertEntryParams struct {
 	CreatedBy       string
 }
 
-// InsertEntry inserts nothing (0 rows) if the ledger already has an entry
-// with this external reference. If another transaction is inserting one, it
-// waits for that transaction first. created_xid is left to its default.
+// InsertEntry inserts nothing (0 rows) if a unique index refuses the entry:
+// its external reference is already used in the ledger, or the pending entry
+// it resolves is already resolved. If another transaction is inserting the
+// conflicting entry, it waits for that transaction first. created_xid is left
+// to its default.
 func (q *Queries) InsertEntry(ctx context.Context, arg InsertEntryParams) (int64, error) {
 	result, err := q.db.Exec(ctx, insertEntry,
 		arg.ID,
@@ -289,4 +296,17 @@ func (q *Queries) ResolveAccounts(ctx context.Context, arg ResolveAccountsParams
 		return nil, err
 	}
 	return items, nil
+}
+
+const resolverOf = `-- name: ResolverOf :one
+SELECT id FROM entries WHERE resolves_entry_id = $1::uuid
+`
+
+// ResolverOf returns the commit or void that resolves a pending entry, or no
+// row while it is open.
+func (q *Queries) ResolverOf(ctx context.Context, pendingID uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, resolverOf, pendingID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }

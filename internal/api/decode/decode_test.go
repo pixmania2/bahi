@@ -242,6 +242,20 @@ func TestBodyWritesProblem(t *testing.T) {
 	}
 }
 
+func TestOptionalBody(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		ok   bool
+		want amountOnly
+	}{{"", true, amountOnly{}}, {`{"amount_minor":"7"}`, true, amountOnly{7}}, {`{"amount_minor":7}`, false, amountOnly{}}, {" ", false, amountOnly{}}} {
+		var got amountOnly
+		rec := httptest.NewRecorder()
+		if ok := OptionalBody(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body)), &got); ok != tc.ok || got != tc.want {
+			t.Errorf("%q: %v, %+v, want %v, %+v", tc.body, ok, got, tc.ok, tc.want)
+		}
+	}
+}
+
 func TestBodyOverLimitThroughHandler(t *testing.T) {
 	rec := httptest.NewRecorder()
 	big := `{"description":"` + strings.Repeat("a", 2*MaxBodyBytes) + `"}`

@@ -125,19 +125,30 @@ func (h *handlers) createEntry(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	post := store.PostInput{Entry: in}
+	post.CreatedBy, post.Traceparent = origin(ctx)
+	resp, err := h.store.PostEntry(ctx, idem, post, entryRenderer(ctx))
+	h.writeOutcome(w, r, "post entry", resp, err)
+}
+
+// origin returns who sent the request and its traceparent, "" if it had none.
+func origin(ctx context.Context) (subject, traceparent string) {
 	if p, ok := auth.FromContext(ctx); ok {
-		post.CreatedBy = p.Subject
+		subject = p.Subject
 	}
 	if info := reqinfo.From(ctx); info != nil {
-		post.Traceparent = info.Traceparent
+		traceparent = info.Traceparent
 	}
-	resp, err := h.store.PostEntry(ctx, idem, post, store.EntryRenderer{
+	return subject, traceparent
+}
+
+// entryRenderer renders the outcome of a mutation that creates an entry.
+func entryRenderer(ctx context.Context) store.EntryRenderer {
+	return store.EntryRenderer{
 		Created: func(e store.Entry) (store.Response, error) {
 			return jsonResponse(http.StatusCreated, toEntryResponse(e))
 		},
 		Failure: func(err error) (store.Response, bool) { return businessFailure(ctx, err) },
-	})
-	h.writeOutcome(w, r, "post entry", resp, err)
+	}
 }
 
 // getEntry handles GET /v1/entries/{entry_id}.
@@ -154,28 +165,18 @@ func (h *handlers) getEntry(w http.ResponseWriter, r *http.Request) {
 // invalid-entry (spec W2-05, V1).
 func (req *createEntryRequest) validate() (ledger.EntryInput, fieldErrors) {
 	var errs fieldErrors
-	in := ledger.EntryInput{Kind: ledger.KindPost, Description: req.Description}
+	in := ledger.EntryInput{Kind: ledger.Kind(req.Mode), Description: req.Description}
 
 	if id, ok := parseUUID(req.LedgerID); ok {
 		in.LedgerID, req.LedgerID = ledger.LedgerID(id), id.String()
 	} else {
 		errs.add("/ledger_id", "must be a UUID")
 	}
-	switch req.Mode {
-	case string(ledger.KindPost):
-	case string(ledger.KindPending):
-		errs.add("/mode", "pending entries are not supported yet")
-	default:
+	if in.Kind != ledger.KindPost && in.Kind != ledger.KindPending {
 		errs.add("/mode", "must be post or pending")
 	}
-	date, err := ledger.ParseDate(req.EffectiveDate)
-	if err != nil {
-		errs.add("/effective_date", "must be a calendar date in the form YYYY-MM-DD")
-	}
-	in.EffectiveDate = date
-	if reason := checkText(req.Description, maxDescriptionLen); reason != "" {
-		errs.add("/description", reason)
-	}
+	in.EffectiveDate = bodyDate(req.EffectiveDate, &errs)
+	checkDescription(req.Description, &errs)
 	if ref := req.ExternalRef; ref != nil {
 		if !externalSystem.MatchString(ref.System) {
 			errs.add("/external_ref/system", "must be 1 to 64 characters from a-z, 0-9, '.', '_' and '-', starting with a letter or digit")
@@ -195,6 +196,21 @@ func (req *createEntryRequest) validate() (ledger.EntryInput, fieldErrors) {
 		in.Lines[i] = req.Lines[i].validate("/lines/"+strconv.Itoa(i), &errs)
 	}
 	return in, errs
+}
+
+// bodyDate reads the effective_date member.
+func bodyDate(s string, errs *fieldErrors) ledger.Date {
+	date, err := ledger.ParseDate(s)
+	if err != nil {
+		errs.add("/effective_date", "must be a calendar date in the form YYYY-MM-DD")
+	}
+	return date
+}
+
+func checkDescription(s string, errs *fieldErrors) {
+	if reason := checkText(s, maxDescriptionLen); reason != "" {
+		errs.add("/description", reason)
+	}
 }
 
 func (l *entryLine) validate(pointer string, errs *fieldErrors) ledger.LineInput {
@@ -257,6 +273,8 @@ func businessProblem(err error) (p problem.Problem, detail string, ext map[strin
 		closed     ledger.ErrAccountClosed
 		period     *store.PeriodClosedError
 		duplicate  *store.DuplicateExternalRefError
+		notPending ledger.ErrNotPending
+		resolved   ledger.ErrAlreadyResolved
 	)
 	switch {
 	case errors.As(err, &invalid):
@@ -284,6 +302,11 @@ func businessProblem(err error) (p problem.Problem, detail string, ext map[strin
 	case errors.As(err, &duplicate):
 		return problem.DuplicateExternalRef, "An entry with this external reference already exists.",
 			map[string]any{"entry_id": duplicate.EntryID.String()}, true
+	case errors.As(err, &notPending):
+		return problem.NotPending, "Only an entry of kind pending can be committed or voided.", nil, true
+	case errors.As(err, &resolved):
+		return problem.AlreadyResolved, "The pending entry was already committed or voided.",
+			map[string]any{"resolved_by": resolved.ResolvedBy.String()}, true
 	}
 	return problem.Problem{}, "", nil, false
 }
@@ -293,18 +316,37 @@ func jsonResponse(status int, v any) (store.Response, error) {
 	return store.Response{Status: status, Body: body}, err
 }
 
+// entryStatus derives the contract's status from the entry's kind and from
+// what later entries did to it.
+func entryStatus(e store.Entry) string {
+	switch {
+	case e.Kind == ledger.KindVoid:
+		return "void"
+	case e.Kind == ledger.KindPending && e.ResolvedBy.IsZero():
+		return "pending"
+	case e.Kind == ledger.KindPending && e.ResolvedKind == ledger.KindCommit:
+		return "committed"
+	case e.Kind == ledger.KindPending:
+		return "voided"
+	case !e.ReversedBy.IsZero():
+		return "reversed"
+	}
+	return "posted"
+}
+
 func toEntryResponse(e store.Entry) entryResponse {
+	book := "posted"
+	if e.Kind == ledger.KindPending {
+		book = "pending"
+	}
 	out := entryResponse{
 		ID: e.ID.String(), LedgerID: e.LedgerID.String(), Kind: string(e.Kind),
-		Status:          "posted", // W3-03 adds the statuses of the other kinds
+		Status:          entryStatus(e),
 		EffectiveDate:   e.EffectiveDate.String(),
 		Lines:           make([]entryLineResponse, len(e.Lines)),
 		ReversesEntryID: optionalEntryID(e.Reverses), ReversedBy: optionalEntryID(e.ReversedBy),
 		ResolvesEntryID: optionalEntryID(e.Resolves), ResolvedBy: optionalEntryID(e.ResolvedBy),
 		ContentHash: hex.EncodeToString(e.ContentHash[:]), CreatedAt: e.CreatedAt,
-	}
-	if out.ReversedBy != nil {
-		out.Status = "reversed"
 	}
 	if e.Description != "" {
 		out.Description = &e.Description
@@ -315,7 +357,7 @@ func toEntryResponse(e store.Entry) entryResponse {
 	for i, l := range e.Lines {
 		out.Lines[i] = entryLineResponse{
 			LineNo: l.LineNo, AccountID: l.AccountID.String(), AccountCode: e.AccountCodes[l.AccountID],
-			Asset: l.Asset, Direction: directionName(l.Direction), AmountMinor: decode.Amount(l.AmountMinor), Book: "posted",
+			Asset: l.Asset, Direction: directionName(l.Direction), AmountMinor: decode.Amount(l.AmountMinor), Book: book,
 		}
 	}
 	return out
