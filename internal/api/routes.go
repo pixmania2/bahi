@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/pixmania2/bahi/internal/api/auth"
 	"github.com/pixmania2/bahi/internal/api/problem"
+	"github.com/pixmania2/bahi/internal/money"
 	"github.com/pixmania2/bahi/internal/store"
 )
 
@@ -33,6 +35,8 @@ func Routes(st *store.Store, log *slog.Logger) func(chi.Router) {
 		read.Get("/ledgers/{ledger_id}", h.getLedger)
 		write.Post("/accounts", h.createAccounts)
 		read.Get("/accounts/{account_id}", h.getAccount)
+		read.Get("/accounts/{account_id}/balance", h.getBalance)
+		read.Get("/accounts/{account_id}/statement", h.getStatement)
 		write.Post("/entries", h.createEntry)
 		read.Get("/entries/{entry_id}", h.getEntry)
 	}
@@ -81,6 +85,13 @@ func getByID[T any](h *handlers, w http.ResponseWriter, r *http.Request, param s
 	body, err := load(r.Context(), tenant, id)
 	if isNotFound(err) {
 		problem.Write(w, r, problem.NotFound, notFoundDetail, nil)
+		return
+	}
+	if errors.Is(err, money.ErrOverflow) {
+		// Its own line, because it is not an outage: an account's totals are
+		// too large to report. No amounts or ids in the log (design §11).
+		h.log.ErrorContext(r.Context(), "balance does not fit in 64 bits", slog.String("error", err.Error()))
+		problem.Write(w, r, problem.Internal, "", nil)
 		return
 	}
 	if err != nil {

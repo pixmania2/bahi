@@ -92,6 +92,14 @@ type entryLineResponse struct {
 // directions maps the contract's names to the ledger's.
 var directions = map[string]ledger.Direction{"debit": ledger.Debit, "credit": ledger.Credit}
 
+// directionName is the reverse of directions.
+func directionName(d ledger.Direction) string {
+	if d == ledger.Credit {
+		return "credit"
+	}
+	return "debit"
+}
+
 // createEntry handles POST /v1/entries.
 //
 // Everything that can be checked without the database is checked before the
@@ -305,13 +313,9 @@ func toEntryResponse(e store.Entry) entryResponse {
 		out.ExternalRef = &externalRef{System: e.ExternalRef.System, ID: e.ExternalRef.ID}
 	}
 	for i, l := range e.Lines {
-		direction := "debit"
-		if l.Direction == ledger.Credit {
-			direction = "credit"
-		}
 		out.Lines[i] = entryLineResponse{
 			LineNo: l.LineNo, AccountID: l.AccountID.String(), AccountCode: e.AccountCodes[l.AccountID],
-			Asset: l.Asset, Direction: direction, AmountMinor: decode.Amount(l.AmountMinor), Book: "posted",
+			Asset: l.Asset, Direction: directionName(l.Direction), AmountMinor: decode.Amount(l.AmountMinor), Book: "posted",
 		}
 	}
 	return out

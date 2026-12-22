@@ -22,6 +22,8 @@ Double-entry ledger service with bank reconciliation, in Go on PostgreSQL 16. De
 10. Create a ledger with the Indian trading chart (19 accounts), using a key with `ledger:write`:
    `curl -X POST localhost:8081/v1/ledgers -H "Authorization: Bearer $KEY" -H "Idempotency-Key: $(uuidgen)" -d '{"name":"Books","template":"in-smb-trading"}'`.
    `POST /v1/assets` and `POST /v1/accounts` register assets and add accounts; `GET /v1/ledgers/{id}` and `GET /v1/accounts/{id}` read them back.
+11. Read an account: `GET /v1/accounts/{id}/balance` (add `?as_of=YYYY-MM-DD` for the posted balance on a business date) and
+   `GET /v1/accounts/{id}/statement?from=YYYY-MM-DD&to=YYYY-MM-DD&limit=100` (pass `next_cursor` back as `cursor` for the next page).
 
 ## Tests
 

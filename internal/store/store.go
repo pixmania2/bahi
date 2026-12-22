@@ -83,11 +83,26 @@ func New(pool *pgxpool.Pool, cfg Config) (*Store, error) {
 // If fn panics the deferred rollback still runs, then the panic continues.
 // fn must not commit or roll back the transaction itself.
 func (s *Store) InTenantTx(ctx context.Context, tenantID uuid.UUID, fn func(pgx.Tx) error) error {
+	return s.inTenantTx(ctx, tenantID, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, fn)
+}
+
+// inTenantReadTx is InTenantTx for reads that need more than one statement.
+//
+// REPEATABLE READ makes every statement see the same snapshot, so a posting
+// that commits between two of them cannot appear in one and not the other.
+// It never waits for a posting and, because the transaction only reads, it
+// can never fail with a serialization error. READ ONLY makes the database
+// refuse any write.
+func (s *Store) inTenantReadTx(ctx context.Context, tenantID uuid.UUID, fn func(pgx.Tx) error) error {
+	return s.inTenantTx(ctx, tenantID, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, fn)
+}
+
+func (s *Store) inTenantTx(ctx context.Context, tenantID uuid.UUID, opts pgx.TxOptions, fn func(pgx.Tx) error) error {
 	if tenantID == uuid.Nil {
 		return ErrNoTenant
 	}
 
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := s.pool.BeginTx(ctx, opts)
 	if err != nil {
 		return fmt.Errorf("store: begin: %w", err)
 	}

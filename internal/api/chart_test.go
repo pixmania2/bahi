@@ -53,7 +53,13 @@ type client struct {
 // scopes.
 func newChartClient(t *testing.T) client {
 	t.Helper()
-	log := slog.New(slog.DiscardHandler)
+	srv := newChartServer(t, slog.New(slog.DiscardHandler))
+	return client{t: t, srv: srv, tenant: testdb.NewTenant(t), scopes: "ledger:read,ledger:write"}
+}
+
+// newChartServer serves the business routes and logs to log.
+func newChartServer(t *testing.T, log *slog.Logger) *httptest.Server {
+	t.Helper()
 	st, err := store.New(testdb.Pool(t, testdb.App), store.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -64,7 +70,7 @@ func newChartClient(t *testing.T) client {
 		Routes: Routes(st, log),
 	}))
 	t.Cleanup(srv.Close)
-	return client{t: t, srv: srv, tenant: testdb.NewTenant(t), scopes: "ledger:read,ledger:write"}
+	return srv
 }
 
 // other returns a client for a second tenant on the same server.
