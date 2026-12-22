@@ -163,10 +163,10 @@ type InsertEntryParams struct {
 }
 
 // InsertEntry inserts nothing (0 rows) if a unique index refuses the entry:
-// its external reference is already used in the ledger, or the pending entry
-// it resolves is already resolved. If another transaction is inserting the
-// conflicting entry, it waits for that transaction first. created_xid is left
-// to its default.
+// its external reference is already used in the ledger, or the entry it
+// resolves or reverses is already resolved or reversed. If another
+// transaction is inserting the conflicting entry, it waits for that
+// transaction first. created_xid is left to its default.
 func (q *Queries) InsertEntry(ctx context.Context, arg InsertEntryParams) (int64, error) {
 	result, err := q.db.Exec(ctx, insertEntry,
 		arg.ID,
@@ -306,6 +306,18 @@ SELECT id FROM entries WHERE resolves_entry_id = $1::uuid
 // row while it is open.
 func (q *Queries) ResolverOf(ctx context.Context, pendingID uuid.UUID) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, resolverOf, pendingID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const reversalOf = `-- name: ReversalOf :one
+SELECT id FROM entries WHERE reverses_entry_id = $1::uuid
+`
+
+// ReversalOf returns the entry that reverses the given one, or no row.
+func (q *Queries) ReversalOf(ctx context.Context, originalID uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, reversalOf, originalID)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err

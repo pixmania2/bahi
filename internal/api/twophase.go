@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	"github.com/pixmania2/bahi/internal/api/decode"
 	"github.com/pixmania2/bahi/internal/api/problem"
@@ -30,12 +31,16 @@ func (h *handlers) commitEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var errs fieldErrors
-	in := store.ResolveInput{EffectiveDate: bodyDate(req.EffectiveDate, &errs), Description: req.Description}
+	date := bodyDate(req.EffectiveDate, &errs)
 	checkDescription(req.Description, &errs)
 	if errs.reject(w, r) {
 		return
 	}
-	h.resolveEntry(w, r, "commit entry", req, in, h.store.CommitEntry)
+	h.actOnEntry(w, r, "commit entry", req, func(ctx context.Context, m store.Idempotency, pending uuid.UUID) (store.Response, error) {
+		in := store.ResolveInput{Pending: pending, EffectiveDate: date, Description: req.Description}
+		in.CreatedBy, in.Traceparent = origin(ctx)
+		return h.store.CommitEntry(ctx, m, in, entryRenderer(ctx))
+	})
 }
 
 // voidEntry handles POST /v1/entries/{entry_id}/void. The body is optional.
@@ -49,20 +54,24 @@ func (h *handlers) voidEntry(w http.ResponseWriter, r *http.Request) {
 	if errs.reject(w, r) {
 		return
 	}
-	h.resolveEntry(w, r, "void entry", req, store.ResolveInput{Description: req.Description}, h.store.VoidEntry)
+	h.actOnEntry(w, r, "void entry", req, func(ctx context.Context, m store.Idempotency, pending uuid.UUID) (store.Response, error) {
+		in := store.ResolveInput{Pending: pending, Description: req.Description}
+		in.CreatedBy, in.Traceparent = origin(ctx)
+		return h.store.VoidEntry(ctx, m, in, entryRenderer(ctx))
+	})
 }
 
-// resolveEntry is what commit and void share once the body is valid. run is
-// the store method to call; Go lets a method of a value be passed as a
-// function.
-func (h *handlers) resolveEntry(w http.ResponseWriter, r *http.Request, op string, canonical any, in store.ResolveInput,
-	run func(context.Context, store.Idempotency, store.ResolveInput, store.EntryRenderer) (store.Response, error),
+// actOnEntry is what the actions on an existing entry share once the body is
+// valid: work out the tenant, the entry and the idempotency key, call run,
+// and write its outcome. canonical is what the idempotency hash covers.
+func (h *handlers) actOnEntry(w http.ResponseWriter, r *http.Request, op string, canonical any,
+	run func(ctx context.Context, m store.Idempotency, entry uuid.UUID) (store.Response, error),
 ) {
 	tenant, ok := h.tenant(w, r)
 	if !ok {
 		return
 	}
-	in.Pending, ok = parseUUID(chi.URLParam(r, "entry_id"))
+	id, ok := parseUUID(chi.URLParam(r, "entry_id"))
 	if !ok { // cannot name anything, see getByID
 		problem.Write(w, r, problem.NotFound, notFoundDetail, nil)
 		return
@@ -72,8 +81,6 @@ func (h *handlers) resolveEntry(w http.ResponseWriter, r *http.Request, op strin
 		h.internal(w, r, op, err)
 		return
 	}
-	ctx := r.Context()
-	in.CreatedBy, in.Traceparent = origin(ctx)
-	resp, err := run(ctx, idem, in, entryRenderer(ctx))
+	resp, err := run(r.Context(), idem, id)
 	h.writeOutcome(w, r, op, resp, err)
 }

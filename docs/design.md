@@ -546,9 +546,11 @@ would break it; that is the documented scaling limit of this design.
   serialise on the balance locks; the loser finds the resolution and gets `already-resolved`. The unique index
   on `resolves_entry_id` is the backstop if the check is ever wrong. Limits are not re-checked on commit:
   the amount was already counted when it was reserved.
-- **Reverse.** Build a `post` entry with each line's direction flipped and `reverses_entry_id` set, then run
-  the normal posting path. The reversal carries its own effective date, which must be in an open period, and
-  it obeys limit flags like any other entry (open question Q4).
+- **Reverse.** Take the shared ledger lock, answer `already-reversed` if the entry has a reversal, and check
+  the reversal's own date against the watermark. Lock the entry's accounts in the same order as a posting,
+  check again that no entry reverses it, then post an entry with each line's direction flipped and
+  `reverses_entry_id` set. The unique index on `reverses_entry_id` is the backstop. The reversal obeys limit
+  flags like any other entry (open question Q4).
 - **Close.** Take the ledger lock exclusively, check `closed_through` is later than the current watermark,
   insert a `period_closes` row and an outbox event. Postings take the same lock in shared mode, so a close
   waits for in-flight postings and every later posting sees the new watermark (ADR-0011). Open pending

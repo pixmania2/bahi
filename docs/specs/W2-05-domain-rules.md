@@ -47,7 +47,7 @@ Output: the new rows, or an error. `Apply` changes nothing on error.
 | Id | Rule | On violation |
 |----|------|--------------|
 | X1 | Only entries of kind `post` that are not themselves reversals, and entries of kind `commit`, can be reversed. A pending entry is voided, not reversed. | `not-reversible` |
-| X2 | An entry is reversed at most once. The domain refuses when the original already has `reversed_by`; the unique index on `reverses_entry_id` is the backstop under concurrency. | `already-reversed` + `reversed_by` |
+| X2 | An entry is reversed at most once. The domain refuses when the original already has `reversed_by`; the unique index on `reverses_entry_id` is the backstop under concurrency. An entry that is already reversed says so even if the new reversal's date is in a closed period *(owner decision, 2026-12-22)*. | `already-reversed` + `reversed_by` |
 | X3 | The reversal is a new `post` entry in the same ledger: same accounts and amounts, **every direction flipped**, same line order, `reverses_entry_id` = the original's id. | |
 | X4 | Its `effective_date` is supplied by the caller (required). It does not have to equal the original's date. | `validation-failed` |
 | X5 | It carries **no external reference** (the original's is unique per ledger). Its description defaults to `Reversal of <original id>` when none is given. | |
