@@ -560,32 +560,33 @@ would break it; that is the documented scaling limit of this design.
 
 ## 9. Correctness
 
-Invariants 1 to 9 are the project's founding list. Where this design changes how one is stated or enforced,
-the "Note" column says so; the wording stays the owner's to settle. Invariants 10 to 13 are **proposed
-additions** that fall out of this design.
+The wording of all 14 invariants was approved by the owner on 2026-12-23 (open question Q2). Invariants 1 to 9
+are the project's founding list; 10 to 14 were added by this design. Changes go through a new PR that the
+owner approves.
 
 Each invariant is enforced in up to three layers: the domain code refuses to build the bad state, the
 database refuses to store it, and a test or the `verify` command would detect it if both failed.
 
 | # | Invariant | Domain code | Database | Detected by | Note |
 |---|-----------|-------------|----------|-------------|------|
-| 1 | For every posted entry, per asset: Σ debits = Σ credits > 0 | `Entry` cannot be constructed unbalanced | Deferred constraint trigger on `entries` sums the entry's lines per asset at commit | Property test; `verify` | Also applied to pending entries, so a commit can never be unbalanced |
-| 2 | Per ledger, per asset: Σ `debits_posted` = Σ `credits_posted` over all accounts | Follows from 1 and 3 | None directly | `verify`; after every benchmark run | Stated per asset: summing paise and share units together is meaningless |
-| 3 | Account totals equal the sum of the account's lines (posted book for posted totals; open pending entries for pending totals) | Totals move only in the transaction that writes the lines | Same transaction; relative `UPDATE` | `verify` drift query; property test model | |
-| 4 | Limit flags hold at all times, counting pending on the limited side | Checked against locked rows before writing | `CHECK` constraints on `account_balances` | Concurrency test on one hot limited account | The `CHECK` makes this hold even under a strategy with a wrong lock |
-| 5 | A pending entry is committed or voided at most once, never both | Checked under lock | Unique index on `resolves_entry_id` | Racing commit/void test | "Exactly once" is not enforceable without expiry; open pending entries are legal |
-| 6 | Same idempotency key never yields two entries; a replay of a succeeded request returns the original response | Request hash comparison | Primary key `(tenant_id, key)`, written in the mutation's transaction | Concurrent same-key test; fault test of §8.3 | A *failed* first attempt stores nothing, so a later retry may succeed. This narrows "same key, same response" to succeeded requests (ADR-0003) |
-| 7 | No entry's effective date is on or before the close watermark that was in force when it committed | Checked under the ledger lock | Shared/exclusive ledger lock orders posting against close | Racing post/close test; `verify` compares each entry's `created_at` with the close log | Both timestamps are read from the wall clock after the ledger lock is held. The `verify` comparison is necessary, not sufficient; the racing test is the proof |
-| 8 | Entries are never mutated | No update path exists in the code | No `UPDATE`/`DELETE` grant; `content_hash` | `verify` recomputes every hash; privilege test | |
-| 9 | Recon: a statement line is in at most one match; matched amounts agree exactly | Matcher | Unique constraints on `matches` | Property test over random statements | Zero tolerance in v1 |
-| 10 | *(proposed)* A tenant can never read, change or reference another tenant's rows | Tenant from principal only | RLS with `FORCE`, composite foreign keys | Cross-tenant attack suite | |
-| 11 | *(proposed)* Posted totals never decrease and no total is negative | Checked arithmetic, no wraparound | `CHECK (>= 0)`; bigint overflow raises an error | Property test | Lets a consumer treat `version` and totals as monotonic |
-| 12 | *(proposed)* Every committed entry has exactly one outbox row, and every outbox row belongs to a committed entry or close | Same transaction | Same transaction | `verify` anti-join | |
-| 13 | *(proposed)* An asset's scale never changes | No update path | No `UPDATE` grant on `assets` | Privilege test | |
+| 1 | **Balanced entries.** In every post, pending and commit entry, debits equal credits for each asset, and are greater than zero. Every line uses an account of the entry's own ledger. A void has no lines. | `Entry` cannot be constructed unbalanced | Deferred constraint trigger on `entries` sums the entry's lines per asset at commit | Property test; `verify` | Entries that balance only across ledgers are possible in the schema: no foreign key ties a line's account to the entry's ledger, only the code and `verify` do |
+| 2 | **Balanced ledger.** In each ledger, for each asset, posted debits over all accounts equal posted credits. The same holds for pending totals. | Follows from 1 and 3 | None directly | `verify`; after every benchmark run | Follows from 1 and 3. Stated per asset: summing paise and share units together is meaningless |
+| 3 | **No drift.** An account's posted totals equal the sum of its lines in post and commit entries. Its pending totals equal the sum of its lines in pending entries that are not yet committed or voided. | Totals move only in the transaction that writes the lines | Same transaction; relative `UPDATE` | `verify` drift query; property test model | |
+| 4 | **Limits.** On an account whose debits are limited, posted plus pending debits never exceed posted credits. The mirror rule holds for limited credits. This applies to current totals, not to balances as of a past date. | Checked against locked rows before writing | `CHECK` constraints on `account_balances` | Concurrency test on one hot limited account | The `CHECK` makes this hold even under a strategy with a wrong lock |
+| 5 | **One resolution.** A pending entry is committed or voided at most once, never both. A commit has exactly the pending entry's lines, and a void has its date. | Checked under lock | Unique index on `resolves_entry_id` | Racing commit/void test; `verify` | "Exactly once" is not enforceable without expiry; open pending entries are legal |
+| 6 | **Idempotency.** For entry and close requests, within a tenant and while the key is kept (7 days), a key creates at most one entry or close. The same key with the same request returns the first decided answer, whether success or a 409/422 business refusal. The same key with a different request is refused. | Request hash comparison | Primary key `(tenant_id, key)`, written in the mutation's transaction | Concurrent same-key test; fault test of §8.3; `verify` | ADR-0003 option B: refusals are remembered too. `verify` sees only part of this; the tests are the proof |
+| 7 | **Closed periods.** No post, pending, commit or reversal has an effective date on or before the close watermark in force when it committed. A void is exempt, because it keeps its pending entry's date and changes no posted figure. | Checked under the ledger lock | Shared/exclusive ledger lock orders posting against close | Racing post/close test; `verify` compares each entry's `created_at` with the close log | Both timestamps are read from the wall clock after the ledger lock is held. The `verify` comparison is necessary, not sufficient; the racing test is the proof. Voids: decision T6 in the W3-01 spec |
+| 8 | **Immutable journal.** A committed entry and its lines are never changed or deleted. | No update path exists in the code | No `UPDATE`/`DELETE` grant; `content_hash` | `verify` recomputes every hash; privilege test | |
+| 9 | **Reconciliation (M2).** A statement line is in at most one match, and matched amounts agree exactly. | Matcher | Unique constraints on `matches` | Property test over random statements | Zero tolerance in v1 |
+| 10 | **Tenant isolation.** A request for one tenant can never read, change or reference another tenant's data. | Tenant from principal only | RLS with `FORCE`, composite foreign keys | Cross-tenant attack suite | |
+| 11 | **Totals.** No account total is ever negative, and posted totals never decrease. | Checked arithmetic, no wraparound | `CHECK (>= 0)`; bigint overflow raises an error | Property test; `verify` | Lets a consumer treat `version` and totals as monotonic. `verify` checks only the first half |
+| 12 | **Events.** Every entry and every close commits together with exactly one outbox event, and no event exists without its entry or close. A published event may be deleted after 7 days. | Same transaction | Same transaction | `verify` anti-join | The cleanup arrives with the relay in M2 (ADR-0004). Until then `verify` expects every event to be there |
+| 13 | **Fixed scale.** An asset's scale never changes after it is created. | No update path | No `UPDATE` grant on `assets` | Privilege test | |
+| 14 | **One reversal.** A post or commit entry is reversed at most once, by an entry with the same lines and every direction flipped. A reversal cannot itself be reversed. | Checked under lock; `Reverse` builds the lines | Unique index on `reverses_entry_id` | Racing reversal test; `verify` | ADR-0005 and rules X1 to X3 of the W2-05 spec |
 
-`bahi verify` runs one query per invariant and prints the violating rows. It runs in CI after the
-concurrency and fault tests and after every benchmark run; a benchmark result without a clean `verify` is
-not a result.
+`bahi verify` runs one check for each of the invariants 1 to 8, 11, 12 and 14 and prints the violating rows.
+It sees only the current data, so 9, 10 and 13 rest on the other layers. It runs in CI after the concurrency
+and fault tests and after every benchmark run; a benchmark result without a clean `verify` is not a result.
 
 ## 10. Failure modes
 
@@ -679,7 +680,7 @@ No SLO targets in MVP; the SLIs are measured and shown on one dashboard.
 |-------|----------------|-----|------|
 | Unit | Money parsing and checked arithmetic; entry construction; flag rules; hash canonicalisation; matching rules | Table-driven `go test`; vectors listed in `docs/reference/from-accounting-product.md` §5 | Every push |
 | Property (pure) | Any generated entry either fails construction or balances per asset; an entry followed by its reversal leaves every account's net balance unchanged | `rapid` over the domain package, no database | Every push |
-| Property (stateful) | Invariants 1 to 8 and 11 to 12 after any sequence of create account, post, pending, commit, void, reverse, close, retry-with-same-key | `rapid` state machine against real Postgres with an in-memory reference model; after each step compare balances with the model, at the end run `verify` | Every push, small budget; nightly, large budget |
+| Property (stateful) | Invariants 1 to 8, 11, 12 and 14 after any sequence of create account, post, pending, commit, void, reverse, close, retry-with-same-key | `rapid` state machine against real Postgres with an in-memory reference model; after each step compare balances with the model, at the end run `verify` | Every push, small budget; nightly, large budget |
 | Integration | Each endpoint's success and every problem type in §7.3; pagination; as-of balances | Testcontainers Postgres, real HTTP handler | Every push |
 | Tenancy | Invariant 10: read, write, foreign key and unique-conflict attacks from tenant A against tenant B; bare connection sees nothing; privileges of each role | Testcontainers, connecting as the real roles | Every push |
 | Concurrency | Invariants under 64 to 256 goroutines: one hot limited account; many uniform accounts; racing commit/void; racing post/close; same key from N clients | Go test with `-race`, then `verify` | Every push (short), nightly (long) |
@@ -802,7 +803,7 @@ compared against.
 | # | Question | Proposal | Blocks |
 |---|----------|----------|--------|
 | Q1 | Goals G1 to G10 are more than a five-week part-time MVP in a language being learned alongside. Split? | **Decided 2026-11-16: split** (see §2, Milestones) | Backlog |
-| Q2 | Accept the tighter wording of invariants 2, 5, 6 and the proposed invariants 10 to 13 (§9)? | Accept all; 6 is the one with a visible behaviour change | Tests, write-up |
+| Q2 | Accept the tighter wording of invariants 2, 5, 6 and the proposed invariants 10 to 13 (§9)? | **Decided 2026-12-23:** the owner approved the wording of invariants 1 to 14 as it now stands in §9 | Tests, write-up |
 | Q3 | Where does the contract live: `bahi/api/` or the platform repo's `contracts/`? Two editable copies will drift | **Decided 2026-12-18:** source in the platform repo, vendored read-only into `bahi/api/` at a pinned version and checked in CI | Contracts |
 | Q4 | Must a reversal obey limit flags? If yes, reversing a deposit that was already spent fails | Yes in MVP (fail with `limit-exceeded`); revisit when the simulated bank needs forced reversals | Reversal issue |
 | Q5 | MVP authentication and tenant provisioning | **Decided 2026-12-18:** static hashed API keys behind an `Authenticator` interface; tenants and keys created by an operator command; OIDC later. Unblocks W2-01 | Week 1 |
