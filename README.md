@@ -43,8 +43,9 @@ specs, never from the code: if the two disagree, the spec decides which one is w
 
 - **More sequences:** `go test ./tests/property -count=1 -timeout 60m -rapid.checks=1000`. The default is 100, which every push runs;
   `.github/workflows/nightly.yml` runs 5000. `-v` also prints how often each answer was reached.
-- **Replay a failure:** the output ends its first lines with `To reproduce, specify ... -rapid.seed=N`. Run
+- **Replay a failure:** the output starts with `To reproduce, specify ... -rapid.seed=N`. Run
   `go test ./tests/property -count=1 -rapid.seed=N` on the same commit. On the machine where it failed, plain
   `go test ./tests/property` replays the saved sequence in `testdata/rapid` first; delete that directory when done.
 - **Read a failure:** the lines with `->` are the requests of the shortest sequence found, in order. Below them are both answers.
-  Add `-rapid.shrinktime=10m` to search longer for a shorter one (the default is 30 seconds).
+  rapid searches 30 seconds for it. If it is still long, look for the same failure in short sequences:
+  `-rapid.steps=6 -rapid.checks=3000 -rapid.shrinktime=2m`.
