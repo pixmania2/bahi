@@ -85,14 +85,14 @@ type Totals struct {
 
 // Account is the model's account. ID is filled in from the service's response.
 type Account struct {
-	ID          string
-	Code        string
-	Type        string
-	Asset       string
-	LimitDebits bool // DEBITS_MUST_NOT_EXCEED_CREDITS
-	LimitCredit bool // CREDITS_MUST_NOT_EXCEED_DEBITS
-	Totals      Totals
-	Version     int64
+	ID           string
+	Code         string
+	Type         string
+	Asset        string
+	LimitDebits  bool // DEBITS_MUST_NOT_EXCEED_CREDITS
+	LimitCredits bool // CREDITS_MUST_NOT_EXCEED_DEBITS
+	Totals       Totals
+	Version      int64
 }
 
 // Line is a line of an accepted entry.
@@ -149,10 +149,10 @@ type Outcome struct {
 	Ext      map[string]string // extension members of the problem
 	Replayed bool              // the answer stored under the key
 
-	Account  *Account // created by this request
-	Entry    *Entry   // created by this request
-	Closed   *Ledger  // closed by this request
-	Previous string   // the watermark before the close
+	Accounts []*Account // created by this request, in its order
+	Entry    *Entry     // created by this request
+	Closed   *Ledger    // closed by this request
+	Previous string     // the watermark before the close
 }
 
 type keyRecord struct {
@@ -313,20 +313,29 @@ func (m *Model) createAccount(b Body) Outcome { // E8
 	if l == nil {
 		return notFound()
 	}
-	spec := b.Accounts[0] // the machine creates one at a time
-	if !m.Assets[spec.Asset] {
-		return validationFailed()
+	for _, spec := range b.Accounts {
+		if !m.Assets[spec.Asset] {
+			return validationFailed()
+		}
 	}
-	if l.byCode(spec.Code) != nil {
-		return conflict("duplicate-code")
+	// All or nothing. The machine never repeats a code within one request: the
+	// spec does not say what that answers.
+	for _, spec := range b.Accounts {
+		if l.byCode(spec.Code) != nil {
+			return conflict("duplicate-code")
+		}
 	}
-	a := &Account{Code: spec.Code, Type: spec.Type, Asset: spec.Asset}
-	for _, f := range spec.Flags {
-		a.LimitDebits = a.LimitDebits || f == "DEBITS_MUST_NOT_EXCEED_CREDITS"
-		a.LimitCredit = a.LimitCredit || f == "CREDITS_MUST_NOT_EXCEED_DEBITS"
+	created := make([]*Account, len(b.Accounts))
+	for i, spec := range b.Accounts {
+		a := &Account{Code: spec.Code, Type: spec.Type, Asset: spec.Asset}
+		for _, f := range spec.Flags {
+			a.LimitDebits = a.LimitDebits || f == "DEBITS_MUST_NOT_EXCEED_CREDITS"
+			a.LimitCredits = a.LimitCredits || f == "CREDITS_MUST_NOT_EXCEED_DEBITS"
+		}
+		created[i] = a
 	}
-	l.Accounts = append(l.Accounts, a)
-	return Outcome{Status: http.StatusCreated, Account: a}
+	l.Accounts = append(l.Accounts, created...)
+	return Outcome{Status: http.StatusCreated, Accounts: created}
 }
 
 func (l *Ledger) byCode(code string) *Account {
@@ -478,7 +487,7 @@ func post(lines []Line, kind string, checkLimits bool) (Outcome, bool) {
 	if checkLimits { // A5, E3.9
 		for i, l := range lines {
 			if t := next[l.Account]; l.Account.LimitDebits && over(t.DebitsPosted, t.DebitsPending, t.CreditsPosted) ||
-				l.Account.LimitCredit && over(t.CreditsPosted, t.CreditsPending, t.DebitsPosted) {
+				l.Account.LimitCredits && over(t.CreditsPosted, t.CreditsPending, t.DebitsPosted) {
 				return conflict("limit-exceeded", "account_id", l.Account.ID, "line_no", strconv.Itoa(i+1)), true
 			}
 		}

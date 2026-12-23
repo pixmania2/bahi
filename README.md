@@ -34,3 +34,17 @@ Double-entry ledger service with bank reconciliation, in Go on PostgreSQL 16. De
 ## Tests
 
 Run one package alone with `go test ./internal/testdb/ -race -count=1` (any package path works; `-count=1` skips the cache, `-run TestName` picks one test). A package with database tests starts its own PostgreSQL container in `TestMain` through `internal/testdb` and removes it when done.
+
+### Property tests
+
+`tests/property` sends random sequences of requests to the real API and database and to a small reference model
+(`model.go`), and fails when an answer, a balance or `bahi verify` disagrees. The model is written from the approved
+specs, never from the code: if the two disagree, the spec decides which one is wrong.
+
+- **More sequences:** `go test ./tests/property -count=1 -timeout 60m -rapid.checks=1000`. The default is 100, which every push runs;
+  `.github/workflows/nightly.yml` runs 5000. `-v` also prints how often each answer was reached.
+- **Replay a failure:** the output ends its first lines with `To reproduce, specify ... -rapid.seed=N`. Run
+  `go test ./tests/property -count=1 -rapid.seed=N` on the same commit. On the machine where it failed, plain
+  `go test ./tests/property` replays the saved sequence in `testdata/rapid` first; delete that directory when done.
+- **Read a failure:** the lines with `->` are the requests of the shortest sequence found, in order. Below them are both answers.
+  Add `-rapid.shrinktime=10m` to search longer for a shorter one (the default is 30 seconds).
