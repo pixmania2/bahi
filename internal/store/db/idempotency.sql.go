@@ -17,11 +17,12 @@ INSERT INTO idempotency_keys AS k (tenant_id, key, request_hash, status, lease_t
 VALUES ((SELECT nullif(current_setting('app.tenant_id', true), '')::uuid), $1, $2, 'in_progress',
         $3, clock_timestamp() + make_interval(secs => $4::float8))
 ON CONFLICT (tenant_id, key) DO UPDATE
-SET lease_token = excluded.lease_token,
-    lease_until = excluded.lease_until
+SET request_hash = excluded.request_hash,
+    lease_token  = excluded.lease_token,
+    lease_until  = excluded.lease_until
 WHERE k.status = 'in_progress'
-  AND k.lease_until <= clock_timestamp()
-  AND k.request_hash = excluded.request_hash
+  AND (k.lease_until = '-infinity'
+       OR (k.lease_until <= clock_timestamp() AND k.request_hash = excluded.request_hash))
 RETURNING k.lease_token
 `
 
@@ -34,8 +35,12 @@ type ClaimKeyParams struct {
 
 // ClaimKey claims an idempotency key for one attempt (ADR-0003 option B). It
 // returns a row if the claim succeeded: the key is new, or the same request
-// claimed it before and that lease has run out. Otherwise it returns no row
-// and changes nothing.
+// claimed it before and that lease has run out, or an earlier attempt released
+// it. Otherwise it returns no row and changes nothing.
+//
+// A released key is unused again, so any request may claim it (W2-05 spec, E2).
+// A lease that ran out is different: that attempt never reported back, so the
+// key stays reserved for its request.
 //
 // Even then ON CONFLICT DO UPDATE has locked the existing row, so the
 // KeyState that follows in the same transaction reads a row that cannot
@@ -110,7 +115,7 @@ func (q *Queries) KeyState(ctx context.Context, key string) (KeyStateRow, error)
 
 const releaseKey = `-- name: ReleaseKey :exec
 UPDATE idempotency_keys
-SET lease_until = clock_timestamp()
+SET lease_until = '-infinity'
 WHERE key = $1 AND lease_token = $2 AND status = 'in_progress'
 `
 
@@ -119,8 +124,9 @@ type ReleaseKeyParams struct {
 	LeaseToken uuid.UUID
 }
 
-// ReleaseKey ends the lease now, so the next retry can claim the key at once.
-// The application role has no DELETE on this table.
+// ReleaseKey makes the key unused again: the attempt ended without an outcome
+// to remember. A lease_until of -infinity marks that, because the application
+// role has no DELETE on this table.
 func (q *Queries) ReleaseKey(ctx context.Context, arg ReleaseKeyParams) error {
 	_, err := q.db.Exec(ctx, releaseKey, arg.Key, arg.LeaseToken)
 	return err

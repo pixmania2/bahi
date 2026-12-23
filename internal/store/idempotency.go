@@ -167,8 +167,8 @@ func complete(ctx context.Context, q *db.Queries, m Idempotency, token uuid.UUID
 	return Response{Status: resp.Status, Body: body}, wrap("complete idempotency key", err)
 }
 
-// release ends this attempt's lease so that a retry need not wait for it to
-// run out. It changes nothing if the key was completed (a commit whose answer
+// release makes the key unused again, so that the next request with it need not
+// wait for the lease to run out and may be a different one (W2-05 spec, E2). It changes nothing if the key was completed (a commit whose answer
 // was lost) or taken over. If release itself fails, the lease still runs out.
 func (s *Store) release(ctx context.Context, m Idempotency, token uuid.UUID) error {
 	// The request's context may be the reason for the failure: the client
