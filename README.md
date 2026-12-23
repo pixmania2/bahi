@@ -27,6 +27,9 @@ Double-entry ledger service with bank reconciliation, in Go on PostgreSQL 16. De
 12. Close a period, using a key with `ledger:close`: `POST /v1/ledgers/{id}/close` with `{"closed_through":"YYYY-MM-DD"}`. After that no
    entry can be posted, committed or reversed with a date on or before it. Re-opening is not supported: correct a closed period with a
    new entry in the open one ([ADR-0011](docs/adr/0011-period-close-and-effective-dating.md)).
+13. `make verify` checks the ledger invariants of [design §9](docs/design.md) on the whole database and prints the rows that
+   break one. It only reads, and it is safe to run while the API is serving. `./bin/bahi verify --tenant <id>` checks one tenant and
+   `--json` prints the report as JSON. Exit code: 0 clean, 2 violations found, 1 the checks could not run.
 
 ## Tests
 

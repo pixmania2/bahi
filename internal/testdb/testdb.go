@@ -56,6 +56,11 @@ const (
 	Verify Role = "bahi_verify" // `bahi verify`, read-only; BYPASSRLS
 )
 
+// Superuser is the container's own superuser. No Bahi process connects as it.
+// It is for tests that damage data on purpose, which every Bahi role is
+// prevented from doing. It is not in Roles.
+const Superuser Role = superuser
+
 // Roles lists every role, in the order above.
 var Roles = []Role{Owner, App, Relay, Maint, Verify}
 
@@ -130,6 +135,7 @@ func setUp() error {
 		u.User = url.UserPassword(string(r), password(r))
 		roleURLs[r] = u.String()
 	}
+	roleURLs[Superuser] = superURL
 
 	if err := runBootstrap(ctx, dbName); err != nil {
 		return err

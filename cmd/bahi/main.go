@@ -36,7 +36,7 @@ type command struct {
 var commands = []command{
 	{name: "serve", summary: "run the HTTP API", issue: "W2-02", run: runServe},
 	{name: "relay", summary: "publish outbox rows to the event bus", issue: "milestone M2"},
-	{name: "verify", summary: "run the ledger invariant checks (read-only)", issue: "W4-03"},
+	{name: "verify", summary: "run the ledger invariant checks (read-only)", issue: "W4-03", run: runVerify},
 	{name: "admin", summary: "create tenants and API keys", issue: "W2-01", run: runAdmin},
 }
 

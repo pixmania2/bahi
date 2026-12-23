@@ -25,7 +25,7 @@ SQLC         := $(CURDIR)/bin/sqlc-$(SQLC_VERSION)
 GO_VERSION := $(shell awk '/^go /{print $$2}' go.mod)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down test lint vet build generate sqlc-check migrate demo bench
+.PHONY: help up down test lint vet build generate sqlc-check migrate verify demo bench
 
 help: ## list the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -84,6 +84,13 @@ migrate: ## create the roles (deploy/bootstrap.sql, as BAHI_DATABASE_URL's super
 		-v verify_password="$$BAHI_VERIFY_PASSWORD" \
 		< deploy/bootstrap.sql
 	go run ./cmd/bahi-migrate
+
+# go run answers 1 for every failure, so build first and run the binary: its
+# exit code tells a violation (2) from an error (1).
+BAHI_VERIFY_DATABASE_URL ?= postgres://bahi_verify:dev-bahi_verify@localhost:5433/money?sslmode=disable
+
+verify: build ## check the ledger invariants (bahi verify, as bahi_verify)
+	./bin/bahi verify
 
 demo: ## run the demo scenario (placeholder)
 	@echo "make demo: not implemented yet; see W6-01" >&2; exit 1
