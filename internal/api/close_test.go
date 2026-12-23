@@ -193,6 +193,11 @@ func TestCloseRejects(t *testing.T) {
 			}
 		}
 	}
+	// After a 404 the key is unused: a different request may have it (E2).
+	b.close("after-404", uuid.NewString(), closeBody("2026-03-31"))
+	readEntry(t, b.post("after-404", b.transfer("1000", "4000", 100)), http.StatusCreated)
+	checkProblem(t, b.close("after-404", uuid.NewString(), closeBody("2026-03-31")), problem.IdempotencyKeyReused)
+
 	if got := foreign.watermark(); got != "" {
 		t.Errorf("the other tenant's ledger is closed through %s", got)
 	}
