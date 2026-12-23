@@ -1,0 +1,38 @@
+name: Nightly
+
+# The large budget of the property tests. Every push runs a small one in CI.
+on:
+  schedule:
+    - cron: "30 20 * * *" # 02:00 in Asia/Kolkata
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: rapid seed to replay (0 picks a random one)
+        default: "0"
+
+permissions:
+  contents: read
+
+jobs:
+  property:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: property tests, large budget
+        # An environment variable, so that the input is never part of the script.
+        env:
+          SEED: ${{ inputs.seed || '0' }}
+        run: |
+          go test ./tests/property -race -count=1 -v -timeout 80m \
+            -rapid.checks=5000 -rapid.shrinktime=10m -rapid.seed="$SEED"
+      - name: keep the failing sequence
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rapid-failure
+          path: tests/property/testdata/rapid
+          if-no-files-found: ignore

@@ -20,3 +20,6 @@ bin/
 *.out
 cover.out
 vendor/
+
+# Failing sequences that rapid saves for replay (see README, Tests)
+testdata/rapid/
