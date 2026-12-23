@@ -20,6 +20,7 @@ import (
 	"github.com/pixmania2/bahi/internal/ledger"
 	"github.com/pixmania2/bahi/internal/store"
 	"github.com/pixmania2/bahi/internal/testdb"
+	"github.com/pixmania2/bahi/internal/verify"
 )
 
 // W3-01 acceptance tests: POST and GET /v1/entries through the real handler
@@ -31,13 +32,25 @@ type books struct {
 	client
 	ledger   uuid.UUID
 	accounts map[string]string // id by code
+	damaged  *bool             // set by a test that writes impossible rows on purpose
 }
 
 func newBooks(t *testing.T) books {
 	t.Helper()
 	c := newChartClient(t)
 	c.registerINR()
-	b := books{client: c, ledger: c.newLedger("Books", "").Ledger.ID, accounts: map[string]string{}}
+	b := books{client: c, ledger: c.newLedger("Books", "").Ledger.ID, accounts: map[string]string{}, damaged: new(bool)}
+	// Whatever a test does through the API, no invariant may be broken when
+	// it ends (W4-03).
+	t.Cleanup(func() {
+		if *b.damaged {
+			return
+		}
+		r, err := verify.Run(context.Background(), testdb.Pool(t, testdb.Verify), c.tenant)
+		if err != nil || !r.Clean {
+			t.Errorf("bahi verify after the test: %v, %+v", err, r)
+		}
+	})
 	for _, a := range ok[createAccountsResponse](c, http.MethodPost, "/v1/accounts", accountsBody(b.ledger,
 		acct("1000"), `{"code":"4000","name":"Sales","type":"income","asset":"INR"}`,
 		`{"code":"2000","name":"Wallet","type":"liability","asset":"INR","flags":["DEBITS_MUST_NOT_EXCEED_CREDITS"]}`,

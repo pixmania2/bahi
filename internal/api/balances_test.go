@@ -356,6 +356,7 @@ func TestBalancesOfOthersAreNotFound(t *testing.T) {
 // never a wrong number.
 func TestBalanceOverflow(t *testing.T) {
 	b := newBooks(t)
+	*b.damaged = true
 	logs := &syncBuffer{}
 	b.srv = newChartServer(t, slog.New(slog.NewJSONHandler(logs, nil)))
 	b.asApp(func(tx pgx.Tx) error {
