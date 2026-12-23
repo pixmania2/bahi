@@ -76,6 +76,56 @@ Output: the new rows, or an error. `Apply` changes nothing on error.
 | H6 | Changing any hashed field changes the hash; re-encoding the same entry gives the same hash. (Property test.) |
 | H7 | A new encoding gets a new prefix (`bahi-entry-v2`); old entries keep their v1 hash. |
 
+## 6. Which error wins
+
+Approved by the owner on 2026-12-23. An entry can break several rules at once; this section says which one is
+reported. The problem types and their extension members are in design §7.3.
+
+**E1.** Checks run in the order listed, and the first one that fails is the answer. Only `validation-failed` lists
+several problems at once. A refused request changes no entry, balance or watermark.
+
+**E2. Every entry and close request, first:**
+
+1. `unauthenticated`
+2. `idempotency-key-missing`
+3. `forbidden`
+4. `validation-failed` (V2, V8, V9, X4 and any other malformed field)
+5. `not-found`, if the id in the path is not a UUID
+6. The idempotency key. A different request under a used key is `idempotency-key-reused`. The same request gets its
+   stored answer, even if the ledger has changed since, or `idempotency-key-in-progress` if the first attempt is
+   still running.
+
+Only successes and the 409 and 422 answers from E3 to E7 are stored under the key. After a 400 or 404 the key is
+still unused.
+
+**E3. Post and pending, then:**
+
+1. `duplicate-external-ref`: any entry in the ledger has the reference, even one that was voided or reversed
+2. `period-closed`
+3. `invalid-entry`: number of lines (V1)
+4. `unknown-account`: the first such line. An unknown ledger has no references or watermark, so it ends up here with
+   line 1
+5. `invalid-entry`: the debits or credits of one asset add up past `int64` (V7)
+6. `unbalanced-entry`: of the unbalanced assets, the one that appears first in the lines
+7. `account-closed`: the first such account in the lines
+8. `invalid-entry`: one of an account's four totals would go past `int64` (A8)
+9. `limit-exceeded`: checked after all lines are applied. It names the first account in the lines that is over its
+   limit, and that account's first line. Posted plus pending past `int64` counts as over the limit
+
+**E4. Commit, then:** `not-found`, `not-pending`, `already-resolved`, `period-closed` (the commit's own date),
+`account-closed`, `invalid-entry` (as E3.8).
+
+**E5. Void, then:** `not-found`, `not-pending`, `already-resolved`.
+
+**E6. Reverse, then:** `not-found`, `not-reversible`, `already-reversed`, `period-closed` (the reversal's own date),
+`account-closed`, `invalid-entry` (as E3.8), `limit-exceeded` (as E3.9).
+
+**E7. Close, then:** `not-found`, `close-not-forward`, `close-in-future`. The last two never apply together, because
+the watermark is never later than today.
+
+**E8. Create accounts:** E2 steps 1 to 4, then `not-found` (ledger), `validation-failed` (asset not registered),
+`duplicate-code`. The key is required, but E2 step 6 does not apply (invariant 6 covers entries and closes only).
+
 ## Questions for the owner
 
 | # | Question | Proposal |
