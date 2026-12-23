@@ -42,6 +42,10 @@ Output: the new rows, or an error. `Apply` changes nothing on error.
 | A9 | Each touched account's `version` increases by exactly 1 per entry, however many lines touch it. | n/a |
 | A10 | Posted totals never decrease (invariant 11): only A3 and A4 ever subtract, and only from pending totals. | `internal` |
 
+A8 limits each total, not the balance worked out from them. Valid posted and pending totals can together put an account's
+*available* balance past `int64`. Such an entry is accepted, and reading that balance answers `500 internal` rather
+than a wrong number *(owner decision, 2026-12-23)*.
+
 ## 3. Reversal (`Reverse`)
 
 | Id | Rule | On violation |

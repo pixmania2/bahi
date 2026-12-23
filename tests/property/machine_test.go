@@ -563,7 +563,7 @@ func (m *machine) compareBalance(t *rapid.T, a *Account) {
 	if !available.IsInt64() {
 		m.seen["balance past int64"]++
 		// The contract keeps every amount within int64, so this balance has no
-		// valid answer. The service answers 500 rather than a wrong number.
+		// valid answer: 500, never a wrong number (W2-05 spec, after A10).
 		if status, _, _ := m.call(t, http.MethodGet, path, "", nil); status != http.StatusInternalServerError {
 			m.fail(t, "available is past int64 and the service does not refuse", strconv.Itoa(status), a.Code+" "+available.String())
 		}
