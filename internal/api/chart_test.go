@@ -60,7 +60,7 @@ func newChartClient(t *testing.T) client {
 // newChartServer serves the business routes and logs to log.
 func newChartServer(t *testing.T, log *slog.Logger) *httptest.Server {
 	t.Helper()
-	st, err := store.New(testdb.Pool(t, testdb.App), store.Config{})
+	st, err := store.New(testdb.Pool(t, testdb.App), store.Config{Strategy: store.Strategy(os.Getenv("BAHI_CONCURRENCY_STRATEGY"))})
 	if err != nil {
 		t.Fatal(err)
 	}

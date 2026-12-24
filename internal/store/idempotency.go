@@ -60,7 +60,7 @@ type Failure func(error) (resp Response, ok bool)
 // docs/specs/W3-01-posting-steps.md.
 //
 //	P0      claim the key in its own transaction, or answer at once
-//	P1      begin the mutation transaction (InTenantTx)
+//	P1      begin the mutation transaction (withStrategy)
 //	P2      savepoint
 //	P3-P8   work
 //	        on a business error, roll back to the savepoint: the work is
@@ -70,6 +70,9 @@ type Failure func(error) (resp Response, ok bool)
 //
 // If anything else goes wrong (a timeout, a lost connection, a panic), the
 // whole transaction rolls back and the claim is released.
+//
+// Under the Serializable strategy P1 to P10 can run several times, while the
+// claim is held. Work must therefore start from its arguments each time.
 func (s *Store) mutate(ctx context.Context, m Idempotency, failure Failure,
 	work func(tx pgx.Tx) (resp Response, entryID uuid.UUID, err error),
 ) (out Response, err error) {
@@ -90,7 +93,7 @@ func (s *Store) mutate(ctx context.Context, m Idempotency, failure Failure,
 		}
 	}()
 
-	err = s.InTenantTx(ctx, m.Tenant, func(tx pgx.Tx) error { // P1, P10
+	err = s.withStrategy(ctx, m.Tenant, func(tx pgx.Tx) error { // P1, P10
 		savepoint, err := tx.Begin(ctx) // P2: Begin inside a transaction makes a savepoint
 		if err != nil {
 			return wrap("savepoint", err)

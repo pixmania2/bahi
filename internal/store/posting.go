@@ -62,7 +62,7 @@ type EntryRenderer struct {
 // A business failure is not an error here but a Response with its status.
 func (s *Store) PostEntry(ctx context.Context, m Idempotency, in PostInput, render EntryRenderer) (Response, error) {
 	return s.mutate(ctx, m, render.Failure, func(tx pgx.Tx) (Response, uuid.UUID, error) {
-		e, err := post(ctx, db.New(tx), m.Tenant, in)
+		e, err := post(ctx, db.New(tx), s.strategy, m.Tenant, in)
 		if err != nil {
 			return Response{}, uuid.Nil, err
 		}
@@ -73,11 +73,11 @@ func (s *Store) PostEntry(ctx context.Context, m Idempotency, in PostInput, rend
 
 // post is steps P3 to P8. Their order is the design; the spec has a table of
 // what breaks when it changes.
-func post(ctx context.Context, q *db.Queries, tenant uuid.UUID, in PostInput) (Entry, error) {
+func post(ctx context.Context, q *db.Queries, st strategy, tenant uuid.UUID, in PostInput) (Entry, error) {
 	ledgerID := uuid.UUID(in.Entry.LedgerID)
 
 	// P3: the ledger lock first, then everything that depends on it.
-	createdAt, err := enterLedger(ctx, q, ledgerID, in.Entry.EffectiveDate, in.Entry.ExternalRef)
+	createdAt, err := enterLedger(ctx, q, st, ledgerID, in.Entry.EffectiveDate, in.Entry.ExternalRef)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -93,7 +93,7 @@ func post(ctx context.Context, q *db.Queries, tenant uuid.UUID, in PostInput) (E
 	for id := range accounts {
 		ids = append(ids, uuid.UUID(id))
 	}
-	before, err := balanceRows.lock(ctx, q, ids)
+	before, err := st.readBalances(ctx, q, ids)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -115,7 +115,7 @@ func post(ctx context.Context, q *db.Queries, tenant uuid.UUID, in PostInput) (E
 	e := Entry{Entry: entry, CreatedAt: createdAt, AccountCodes: codes}
 
 	// P7, P8.
-	return e, record(ctx, q, tenant, e, entry.Lines, before, after, in.CreatedBy, in.Traceparent)
+	return e, record(ctx, q, st, tenant, e, entry.Lines, before, after, in.CreatedBy, in.Traceparent)
 }
 
 // record is steps P7 and P8, the same for every kind of entry: store the
@@ -123,13 +123,13 @@ func post(ctx context.Context, q *db.Queries, tenant uuid.UUID, in PostInput) (E
 // while the balance rows are locked, write the event. moved are the lines
 // that moved the balances: those of e itself, or for a void those of the
 // pending entry.
-func record(ctx context.Context, q *db.Queries, tenant uuid.UUID, e Entry, moved []ledger.Line,
+func record(ctx context.Context, q *db.Queries, st strategy, tenant uuid.UUID, e Entry, moved []ledger.Line,
 	before, after map[ledger.AccountID]ledger.Balance, createdBy, traceparent string,
 ) error {
 	if err := storeEntry(ctx, q, e, createdBy); err != nil {
 		return err
 	}
-	if err := balanceRows.update(ctx, q, before, after); err != nil {
+	if err := st.moveBalances(ctx, q, before, after); err != nil {
 		return err
 	}
 	return insertEntryEvent(ctx, q, tenant, e, moved, after, traceparent)
@@ -146,8 +146,8 @@ func record(ctx context.Context, q *db.Queries, tenant uuid.UUID, e Entry, moved
 // If the ledger does not exist there is no lock, reference or watermark. The
 // caller goes on and finds no accounts either, so the answer is
 // unknown-account.
-func enterLedger(ctx context.Context, q *db.Queries, id uuid.UUID, date ledger.Date, ref ledger.ExternalRef) (time.Time, error) {
-	found, err := lockLedger(ctx, q, id)
+func enterLedger(ctx context.Context, q *db.Queries, st strategy, id uuid.UUID, date ledger.Date, ref ledger.ExternalRef) (time.Time, error) {
+	found, err := st.lockLedger(ctx, q, id)
 	if err != nil {
 		return time.Time{}, err
 	}

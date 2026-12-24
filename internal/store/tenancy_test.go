@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -41,6 +42,10 @@ var rlsExempt = []string{"outbox", "api_keys"}
 // newStore returns a Store over the shared bahi_app pool.
 func newStore(t *testing.T, cfg Config) *Store {
 	t.Helper()
+	if cfg.Strategy == "" {
+		// CI runs this package once for each strategy.
+		cfg.Strategy = Strategy(os.Getenv("BAHI_CONCURRENCY_STRATEGY"))
+	}
 	s, err := New(testdb.Pool(t, testdb.App), cfg)
 	if err != nil {
 		t.Fatal(err)

@@ -99,10 +99,7 @@ func TestResolveWaitsForClose(t *testing.T) {
 	tx, commit := p.holdTx(`select pg_advisory_xact_lock($1::integer, $2::integer)`, ledgerLockClass, ledgerLockKey(p.ledger))
 	committing, voiding := p.startResolve("commit", ledger.KindCommit, a), p.startResolve("void", ledger.KindVoid, b)
 	waitBlocked(t, 2)
-	if _, err := tx.Exec(context.Background(), `insert into period_closes (tenant_id, ledger_id, closed_through, closed_at, closed_by)
-		values ($1, $2, $3::text::date, clock_timestamp(), 'test')`, p.tenant, p.ledger, testDate); err != nil {
-		t.Fatal(err)
-	}
+	p.plantClose(tx)
 	released := query[time.Time](t, `select clock_timestamp()`)
 	commit()
 	if r := <-committing; r.err != nil || r.resp.Status != 409 {

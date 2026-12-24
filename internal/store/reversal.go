@@ -28,7 +28,7 @@ type ReverseInput struct {
 // entry. ErrNotFound is not stored under the idempotency key.
 func (s *Store) ReverseEntry(ctx context.Context, m Idempotency, in ReverseInput, render EntryRenderer) (Response, error) {
 	return s.mutate(ctx, m, render.Failure, func(tx pgx.Tx) (Response, uuid.UUID, error) {
-		e, err := reverse(ctx, db.New(tx), m.Tenant, in)
+		e, err := reverse(ctx, db.New(tx), s.strategy, m.Tenant, in)
 		if err != nil {
 			return Response{}, uuid.Nil, err
 		}
@@ -39,7 +39,7 @@ func (s *Store) ReverseEntry(ctx context.Context, m Idempotency, in ReverseInput
 
 // reverse is steps P3 to P8 of docs/specs/W3-01-posting-steps.md for a
 // reversal. It takes the same locks in the same order as post.
-func reverse(ctx context.Context, q *db.Queries, tenant uuid.UUID, in ReverseInput) (Entry, error) {
+func reverse(ctx context.Context, q *db.Queries, st strategy, tenant uuid.UUID, in ReverseInput) (Entry, error) {
 	// Read before any lock, to learn which ledger and accounts to lock. That
 	// is safe because an entry and its lines never change. Only whether it
 	// is reversed can change, and that is read again below.
@@ -53,7 +53,7 @@ func reverse(ctx context.Context, q *db.Queries, tenant uuid.UUID, in ReverseInp
 
 	// P3: the ledger lock first.
 	ledgerID := uuid.UUID(original.LedgerID)
-	found, err := lockLedger(ctx, q, ledgerID)
+	found, err := st.lockLedger(ctx, q, ledgerID)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -77,7 +77,7 @@ func reverse(ctx context.Context, q *db.Queries, tenant uuid.UUID, in ReverseInp
 	for i, l := range original.Lines {
 		ids[i] = uuid.UUID(l.AccountID)
 	}
-	before, err := balanceRows.lock(ctx, q, ids)
+	before, err := st.readBalances(ctx, q, ids)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -104,7 +104,7 @@ func reverse(ctx context.Context, q *db.Queries, tenant uuid.UUID, in ReverseInp
 	e := Entry{Entry: entry, CreatedAt: createdAt, AccountCodes: original.AccountCodes}
 
 	// P7, P8.
-	return e, record(ctx, q, tenant, e, entry.Lines, before, after, in.CreatedBy, in.Traceparent)
+	return e, record(ctx, q, st, tenant, e, entry.Lines, before, after, in.CreatedBy, in.Traceparent)
 }
 
 // checkUnreversed returns ledger.ErrAlreadyReversed if a reversal of the

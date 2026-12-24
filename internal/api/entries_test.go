@@ -458,6 +458,7 @@ func TestUnstoredOutcomes(t *testing.T) {
 		retryAfter string
 	}{
 		{store.ErrLockTimeout, problem.RetryExhausted, "1"},
+		{store.ErrRetriesExhausted, problem.RetryExhausted, "1"},
 		{store.ErrKeyInProgress, problem.IdempotencyKeyInProgress, ""},
 		{store.ErrKeyReused, problem.IdempotencyKeyReused, ""},
 		{errors.New("boom"), problem.Internal, ""},

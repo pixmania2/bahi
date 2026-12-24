@@ -1,10 +1,12 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -19,17 +21,10 @@ import (
 // while every write path takes its locks here and in this order: first
 // lockLedger, then lockBalances once with all the accounts it needs. A close
 // takes only lockLedgerExclusive.
-
-// balanceStrategy is how the write paths lock balance rows and move them.
-type balanceStrategy struct {
-	lock   func(ctx context.Context, q *db.Queries, ids []uuid.UUID) (map[ledger.AccountID]ledger.Balance, error)
-	update func(ctx context.Context, q *db.Queries, before, after map[ledger.AccountID]ledger.Balance) error
-}
-
-// balanceRows is the strategy every write path uses. It is always lock first
-// (ADR-0001). Only a build with the racetest tag can swap it, for the
-// concurrency suite's deliberate bugs (strategy_racy.go, spec W5-01 K1).
-var balanceRows = balanceStrategy{lock: lockBalances, update: updateBalances}
+//
+// The SERIALIZABLE strategy (strategy.go) uses lockLedgerFresh and
+// readBalances instead. It locks the balance rows only when it updates them,
+// in the same order.
 
 // ledgerLockClass is the first half of the ledger's advisory lock key. It
 // keeps these locks apart from any other use of advisory locks. The value is
@@ -61,29 +56,58 @@ func lockLedger(ctx context.Context, q *db.Queries, id uuid.UUID) (bool, error) 
 	return n == 1, wrap("lock ledger", err)
 }
 
+// lockLedgerFresh is lockLedger for a SERIALIZABLE transaction. Such a
+// transaction sees the database as it was at its first statement, so after a
+// wait for a close it would read the old watermark. If a close was committed
+// since then, lockLedgerFresh fails with a serialization failure, and the next
+// attempt sees the close (spec W5-04, section 2).
+func lockLedgerFresh(ctx context.Context, q *db.Queries, id uuid.UUID) (bool, error) {
+	found, err := lockLedger(ctx, q, id)
+	if err != nil || !found {
+		return found, err
+	}
+	return true, wrap("check for a new close", q.CheckNoNewClose(ctx, id))
+}
+
 // lockLedgerExclusive takes the same lock for a close. Once it returns, every
 // posting that held the lock has committed or rolled back, and every later one
 // waits until this transaction ends (ADR-0011). It reports false, without
 // taking a lock, if the tenant has no such ledger.
+//
+// It also changes the ledger row, for lockLedgerFresh. Every strategy does
+// this, so services with different strategies can share a database.
 func lockLedgerExclusive(ctx context.Context, q *db.Queries, id uuid.UUID) (bool, error) {
 	n, err := q.LockLedgerExclusive(ctx, db.LockLedgerExclusiveParams{
 		Class: ledgerLockClass, LedgerHash: ledgerLockKey(id), LedgerID: id,
 	})
-	return n == 1, wrap("lock ledger exclusively", err)
+	if err != nil || n == 0 {
+		return false, wrap("lock ledger exclusively", err)
+	}
+	return true, wrap("raise the close counter", q.RaiseCloses(ctx, id))
 }
 
 // lockBalances locks the balance rows of the accounts, in ascending account
 // id whatever the order of ids, and returns them.
 func lockBalances(ctx context.Context, q *db.Queries, ids []uuid.UUID) (map[ledger.AccountID]ledger.Balance, error) {
 	rows, err := q.LockBalances(ctx, ids)
-	if err != nil {
-		return nil, wrap("lock balances", err)
-	}
+	return balancesByID(rows), wrap("lock balances", err)
+}
+
+// readBalances returns the same rows as they are in the transaction's
+// snapshot, without a lock. Only a SERIALIZABLE transaction may use it: if
+// another transaction changes one of the rows, the update fails with a
+// serialization failure.
+func readBalances(ctx context.Context, q *db.Queries, ids []uuid.UUID) (map[ledger.AccountID]ledger.Balance, error) {
+	rows, err := q.ReadBalances(ctx, ids)
+	return balancesByID(rows), wrap("read balances", err)
+}
+
+func balancesByID(rows []db.AccountBalance) map[ledger.AccountID]ledger.Balance {
 	out := make(map[ledger.AccountID]ledger.Balance, len(rows))
 	for _, r := range rows {
 		out[ledger.AccountID(r.AccountID)] = toBalance(r)
 	}
-	return out, nil
+	return out
 }
 
 func toBalance(r db.AccountBalance) ledger.Balance {
@@ -117,11 +141,51 @@ func updateBalances(ctx context.Context, q *db.Queries, before, after map[ledger
 		return fmt.Errorf("store: updated %d balance rows, want %d", len(rows), len(after))
 	}
 	for _, r := range rows {
-		if want := after[ledger.AccountID(r.AccountID)].Version; r.Version != want {
-			return fmt.Errorf("store: account %s is at version %d, want %d: its row was not locked", r.AccountID, r.Version, want)
+		if err := checkVersion(r.AccountID, r.Version, after); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func checkVersion(id uuid.UUID, version int64, after map[ledger.AccountID]ledger.Balance) error {
+	if want := after[ledger.AccountID(id)].Version; version != want {
+		return fmt.Errorf("store: account %s is at version %d, want %d: it changed after it was read", id, version, want)
+	}
+	return nil
+}
+
+// updateBalancesInOrder does the same as updateBalances with one statement
+// per row, in ascending account id. The rows are not locked yet, and a single
+// statement would lock them in no fixed order, so two postings could deadlock
+// (spec W5-04, S5). The statements go to the database in one round trip.
+func updateBalancesInOrder(ctx context.Context, q *db.Queries, before, after map[ledger.AccountID]ledger.Balance) error {
+	params := make([]db.UpdateBalanceParams, 0, len(after))
+	for id, a := range after {
+		b := before[id]
+		params = append(params, db.UpdateBalanceParams{
+			AccountID:      uuid.UUID(id),
+			DebitsPosted:   a.DebitsPosted - b.DebitsPosted,
+			CreditsPosted:  a.CreditsPosted - b.CreditsPosted,
+			DebitsPending:  a.DebitsPending - b.DebitsPending,
+			CreditsPending: a.CreditsPending - b.CreditsPending,
+		})
+	}
+	// PostgreSQL compares uuids byte by byte too.
+	slices.SortFunc(params, func(a, b db.UpdateBalanceParams) int { return bytes.Compare(a.AccountID[:], b.AccountID[:]) })
+
+	var first error // after an error PostgreSQL skips the rest of the batch
+	q.UpdateBalance(ctx, params).QueryRow(func(i int, version int64, err error) {
+		if first != nil {
+			return
+		}
+		if err != nil {
+			first = limitOr("update balance", err)
+			return
+		}
+		first = checkVersion(params[i].AccountID, version, after)
+	})
+	return first
 }
 
 // limitOr turns a violation of a limit constraint into ErrLimitConstraint
