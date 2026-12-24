@@ -25,10 +25,10 @@ SQLC         := $(CURDIR)/bin/sqlc-$(SQLC_VERSION)
 GO_VERSION := $(shell awk '/^go /{print $$2}' go.mod)
 
 .DEFAULT_GOAL := help
-.PHONY: help up dashboard down test lint vet build generate sqlc-check migrate verify demo bench
+.PHONY: help up dashboard down test lint vet build generate sqlc-check migrate verify purge demo bench contract contract-check
 
 help: ## list the targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
 
 up: ## start Postgres from PLATFORM_DIR/docker-compose.yml (default ../money-stack-platform)
 	$(COMPOSE) up -d --wait postgres
@@ -58,6 +58,12 @@ lint: $(GOLANGCI_LINT) ## golangci-lint with .golangci.yml
 
 generate: $(SQLC) ## regenerate internal/store/db from internal/store/queries (sqlc)
 	$(SQLC) generate
+
+contract: ## copy the contract version named in api/PIN from the platform repository into api/
+	scripts/contract.sh update
+
+contract-check: ## fail if api/ differs from the version named in api/PIN (CI runs this)
+	scripts/contract.sh check
 
 sqlc-check: $(SQLC) ## fail if the committed sqlc code is out of date (CI runs this)
 	$(SQLC) diff
@@ -99,6 +105,11 @@ BAHI_VERIFY_DATABASE_URL ?= postgres://bahi_verify:dev-bahi_verify@localhost:543
 
 verify: build ## check the ledger invariants (bahi verify, as bahi_verify)
 	./bin/bahi verify
+
+BAHI_MAINT_DATABASE_URL ?= postgres://bahi_maint:dev-bahi_maint@localhost:5433/money?sslmode=disable
+
+purge: build ## delete idempotency keys older than 7 days (bahi purge, as bahi_maint)
+	./bin/bahi purge
 
 # make demo settings: synthetic development values, the same as in
 # .env.example.

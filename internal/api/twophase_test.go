@@ -23,7 +23,12 @@ import (
 
 // reservation is a pending transfer dated 2026-04-01.
 func (b books) reservation(debit, credit string, amount int) string {
-	return strings.Replace(b.transfer(debit, credit, amount), `"mode":"post"`, `"mode":"pending"`, 1)
+	return asPending(b.transfer(debit, credit, amount))
+}
+
+// asPending turns the body of a post into that of a pending entry.
+func asPending(body string) string {
+	return strings.Replace(body, `"mode":"post"`, `"mode":"pending"`, 1)
 }
 
 // mustReserve creates a pending entry.

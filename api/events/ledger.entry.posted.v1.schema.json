@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "data of ledger.entry.posted.v1",
+  "description": "Emitted when a `post` or `commit` entry commits. Lines are posted-book lines. A reversal is a `post` with `reverses_entry_id`; a commit has `resolves_entry_id`. Consumers building balances apply every posted event; consumers tracking reservations also apply pending and voided events.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "entry_id",
+    "ledger_id",
+    "kind",
+    "effective_date",
+    "resolves_entry_id",
+    "created_at",
+    "accounts",
+    "description",
+    "external_ref",
+    "reverses_entry_id",
+    "lines"
+  ],
+  "properties": {
+    "entry_id": {
+      "$ref": "defs.schema.json#/$defs/Uuid"
+    },
+    "ledger_id": {
+      "$ref": "defs.schema.json#/$defs/Uuid"
+    },
+    "kind": {
+      "enum": [
+        "post",
+        "commit"
+      ]
+    },
+    "effective_date": {
+      "$ref": "defs.schema.json#/$defs/Date"
+    },
+    "description": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "external_ref": {
+      "$ref": "defs.schema.json#/$defs/ExternalRef"
+    },
+    "reverses_entry_id": {
+      "$ref": "defs.schema.json#/$defs/NullableUuid"
+    },
+    "resolves_entry_id": {
+      "$ref": "defs.schema.json#/$defs/NullableUuid"
+    },
+    "created_at": {
+      "$ref": "defs.schema.json#/$defs/Timestamp"
+    },
+    "accounts": {
+      "$ref": "defs.schema.json#/$defs/AccountVersions"
+    },
+    "lines": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "$ref": "defs.schema.json#/$defs/Line"
+      }
+    }
+  }
+}

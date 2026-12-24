@@ -95,7 +95,7 @@ func (q *Queries) GetEntry(ctx context.Context, id uuid.UUID) (GetEntryRow, erro
 }
 
 const getEntryLines = `-- name: GetEntryLines :many
-SELECT l.line_no, l.account_id, a.code AS account_code, l.asset_code, l.direction, l.amount_minor
+SELECT l.line_no, l.account_id, a.code AS account_code, a.flags AS account_flags, l.asset_code, l.direction, l.amount_minor
 FROM entry_lines AS l
 JOIN accounts AS a ON a.id = l.account_id
 WHERE l.entry_id = $1
@@ -103,12 +103,13 @@ ORDER BY l.line_no
 `
 
 type GetEntryLinesRow struct {
-	LineNo      int32
-	AccountID   uuid.UUID
-	AccountCode string
-	AssetCode   string
-	Direction   string
-	AmountMinor int64
+	LineNo       int32
+	AccountID    uuid.UUID
+	AccountCode  string
+	AccountFlags int32
+	AssetCode    string
+	Direction    string
+	AmountMinor  int64
 }
 
 func (q *Queries) GetEntryLines(ctx context.Context, entryID uuid.UUID) ([]GetEntryLinesRow, error) {
@@ -124,6 +125,7 @@ func (q *Queries) GetEntryLines(ctx context.Context, entryID uuid.UUID) ([]GetEn
 			&i.LineNo,
 			&i.AccountID,
 			&i.AccountCode,
+			&i.AccountFlags,
 			&i.AssetCode,
 			&i.Direction,
 			&i.AmountMinor,

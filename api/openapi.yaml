@@ -1,0 +1,969 @@
+openapi: 3.1.0
+info:
+  title: Bahi ledger API
+  version: 1.0.0-draft.4
+  summary: Double-entry ledger with two-phase entries, reversals and period close.
+  description: |
+    Contract for Bahi milestone M1 (ledger core). Source of truth lives in
+    `money-stack-platform/contracts/bahi/v1/`; Bahi vendors a pinned copy into `bahi/api/` (design Q3).
+
+    Rules that hold for every operation:
+
+    - **Tenant** comes from the API key. It never appears in a path, body or client-set header.
+      An id that belongs to another tenant answers `404 not-found`, exactly like an unknown id.
+    - **Money** is integer minor units sent as **base-10 integer strings** (design Q15, ADR-0008):
+      digits only, no leading zeros, no fraction or exponent, within the signed 64-bit range.
+      A JSON number in an amount field is rejected with `400 validation-failed`.
+      The asset's `scale` says where the decimal point is (`INR` scale 2: `"118000"` = ₹1,180.00).
+    - **Dates**: `effective_date` and every other `date` is a calendar date in the Asia/Kolkata business
+      calendar, supplied by the caller and never defaulted. Timestamps are RFC 3339 in UTC.
+    - **Idempotency**: every `POST` requires `Idempotency-Key`. Same key and same request returns the
+      stored response with `Idempotent-Replayed: true`; same key and a different request answers
+      `409 idempotency-key-reused`. Successes and business outcomes (`409`, `422`) are stored and replayed,
+      so a rejected request stays rejected for that key: use a new key to try again. A request that arrives
+      while the first attempt with the same key is still running answers `409 idempotency-key-in-progress`;
+      retry it later with the same key. `400`, `401`, `403`, `404` and `5xx` are not stored. Keys are kept
+      7 days (Q10, ADR-0003 option B).
+    - **Errors** are RFC 9457 `application/problem+json` with `type` = `urn:bahi:problem:<slug>` (Q8).
+      `422` means the request can never succeed as written; `409` means it conflicts with current state.
+    - Reconciliation (`/recon/...`) is milestone M2 and will be added to this version without breaking it.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: http://localhost:8081/v1
+    description: Local development (port is a placeholder until W2-02 fixes it)
+security:
+  - apiKey: []
+tags:
+  - name: Assets
+  - name: Ledgers
+  - name: Accounts
+  - name: Entries
+  - name: Balances
+
+paths:
+  /assets:
+    post:
+      tags: [Assets]
+      operationId: createAsset
+      summary: Register an asset for the tenant
+      description: |
+        For `kind: currency` the code and scale are checked against ISO 4217 (`INR` must have scale 2).
+        Scale never changes after registration.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateAssetRequest' }
+      responses:
+        '201':
+          description: Asset registered
+          headers:
+            Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Asset' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/RetryExhausted' }
+
+  /ledgers:
+    post:
+      tags: [Ledgers]
+      operationId: createLedger
+      summary: Create a ledger, optionally from a chart template
+      description: |
+        With `template`, the ledger, the `INR` asset (if the tenant does not have it yet) and every template
+        account are created in one transaction. MVP ships one template, `in-smb-trading` (19 accounts).
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateLedgerRequest' }
+      responses:
+        '201':
+          description: Ledger created
+          headers:
+            Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreateLedgerResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/RetryExhausted' }
+
+  /ledgers/{ledger_id}:
+    get:
+      tags: [Ledgers]
+      operationId: getLedger
+      summary: Get a ledger, including its close watermark
+      parameters:
+        - $ref: '#/components/parameters/LedgerId'
+      responses:
+        '200':
+          description: The ledger
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ledger' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/RetryExhausted' }
+
+  /ledgers/{ledger_id}/close:
+    post:
+      tags: [Ledgers]
+      operationId: closePeriod
+      summary: Move the ledger's close watermark forward
+      description: |
+        After this succeeds, no new post, pending entry, commit or reversal can have `effective_date` on or
+        before `closed_through`. A void is exempt: it keeps its pending entry's date and changes no posted
+        figure, so a pending entry dated in the closed period can still be voided. Open pending entries do
+        not block a close.
+        The watermark only moves forward (ADR-0011): a date on or before the current watermark answers
+        `422 close-not-forward`. A date later than today in Asia/Kolkata answers `409 close-in-future`
+        (it may succeed once that day has passed). Close and posting are ordered by a ledger advisory lock, so a posting that
+        commits after the close sees the new watermark. A close that waits too long for that lock answers
+        `503 retry-exhausted`; nothing was stored, so retry with the same key.
+      parameters:
+        - $ref: '#/components/parameters/LedgerId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ClosePeriodRequest' }
+      responses:
+        '201':
+          description: Watermark moved
+          headers:
+            Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PeriodClose' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/RetryExhausted' }
+
+  /accounts:
+    post:
+      tags: [Accounts]
+      operationId: createAccounts
+      summary: Create accounts in a ledger (batch, all or nothing)
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateAccountsRequest' }
+      responses:
+        '201':
+          description: All accounts created
+          headers:
+            Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreateAccountsResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/RetryExhausted' }
+
+  /accounts/{account_id}:
+    get:
+      tags: [Accounts]
+      operationId: getAccount
+      summary: Get an account
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: The account
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Account' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/RetryExhausted' }
+
+  /accounts/{account_id}/balance:
+    get:
+      tags: [Balances]
+      operationId: getBalance
+      summary: Current balance, or posted balance as of a business date
+      description: |
+        Without `as_of`: the four stored totals, the signed balance, the available balance and the
+        balance row `version`. With `as_of`: posted totals over lines with `effective_date <= as_of`;
+        no pending amounts and no version.
+
+        Signed balance by account type: `asset` and `expense` are debit-normal (debits − credits);
+        `liability`, `equity` and `income` are credit-normal (credits − debits). Available subtracts
+        pending amounts on the side that reduces the balance.
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - name: as_of
+          in: query
+          required: false
+          schema: { $ref: '#/components/schemas/Date' }
+      responses:
+        '200':
+          description: The balance
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/Balance'
+                  - $ref: '#/components/schemas/AsOfBalance'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/RetryExhausted' }
+
+  /accounts/{account_id}/statement:
+    get:
+      tags: [Balances]
+      operationId: getStatement
+      summary: Posted lines with a running balance
+      description: |
+        Posted-book lines with `from <= effective_date <= to`, ordered by `(effective_date, entry_id, line_no)`.
+        `opening_balance_minor` is the balance as of the day before `from`. Pass `next_cursor` back as
+        `cursor` with the same `from` and `to` to get the next page; the cursor is opaque.
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - name: from
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/Date' }
+        - name: to
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/Date' }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string, maxLength: 512 }
+      responses:
+        '200':
+          description: One page of the statement
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Statement' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/RetryExhausted' }
+
+  /entries:
+    post:
+      tags: [Entries]
+      operationId: createEntry
+      summary: Post an entry, or create a pending one
+      description: |
+        `mode: post` writes to the posted book. `mode: pending` reserves amounts in the pending book until
+        the entry is committed or voided. The entry must balance per asset (sum of debits = sum of credits
+        > 0), touch accounts of one ledger, and have an `effective_date` after the close watermark.
+        Limit flags are checked against posted + pending amounts, so a reservation cannot overdraw either.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateEntryRequest' }
+            examples:
+              purchase:
+                summary: Purchase on credit with GST (in-smb-trading chart)
+                value:
+                  ledger_id: 0193f2a0-7c1e-7a00-8000-000000000001
+                  mode: post
+                  effective_date: '2026-12-18'
+                  description: Purchase invoice INV-0042 from sup-x
+                  external_ref: { system: munshi, id: inv-0042 }
+                  lines:
+                    - { account_code: '1200', direction: debit, amount_minor: '1000000' }
+                    - { account_code: '1310', direction: debit, amount_minor: '90000' }
+                    - { account_code: '1311', direction: debit, amount_minor: '90000' }
+                    - { account_code: '2100:sup-x', direction: credit, amount_minor: '1180000' }
+      responses:
+        '201':
+          description: Entry created
+          headers:
+            Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Entry' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/RetryExhausted' }
+
+  /entries/{entry_id}:
+    get:
+      tags: [Entries]
+      operationId: getEntry
+      summary: Entry with lines, derived status and links
+      parameters:
+        - $ref: '#/components/parameters/EntryId'
+      responses:
+        '200':
+          description: The entry
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Entry' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/RetryExhausted' }
+
+  /entries/{entry_id}/commit:
+    post:
+      tags: [Entries]
+      operationId: commitEntry
+      summary: Commit a pending entry
+      description: |
+        Creates a `commit` entry that copies the pending lines into the posted book with the commit's own
+        `effective_date`, and releases the pending amounts. Limits are not re-checked: the pending entry
+        already reserved them. A pending entry is resolved (committed or voided) at most once.
+      parameters:
+        - $ref: '#/components/parameters/EntryId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommitEntryRequest' }
+      responses:
+        '201':
+          description: Commit entry created
+          headers:
+            Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Entry' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/RetryExhausted' }
+
+  /entries/{entry_id}/void:
+    post:
+      tags: [Entries]
+      operationId: voidEntry
+      summary: Void a pending entry
+      description: |
+        Creates a `void` entry with no lines that releases the pending amounts. Its `effective_date` is the
+        pending entry's `effective_date` (review question R3), even if that date is in a closed period by
+        now: a void never answers `409 period-closed`.
+      parameters:
+        - $ref: '#/components/parameters/EntryId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/VoidEntryRequest' }
+      responses:
+        '201':
+          description: Void entry created
+          headers:
+            Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Entry' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/RetryExhausted' }
+
+  /entries/{entry_id}/reverse:
+    post:
+      tags: [Entries]
+      operationId: reverseEntry
+      summary: Reverse a posted entry
+      description: |
+        Creates a `post` entry with every line's direction flipped and `reverses_entry_id` set. Allowed on
+        entries of kind `post` (that are not themselves reversals) and `commit`. An entry is reversed at
+        most once. The reversal obeys limit flags (design Q4, proposed) and the close watermark.
+      parameters:
+        - $ref: '#/components/parameters/EntryId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReverseEntryRequest' }
+      responses:
+        '201':
+          description: Reversal entry created
+          headers:
+            Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Entry' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/RetryExhausted' }
+
+components:
+  securitySchemes:
+    apiKey:
+      type: http
+      scheme: bearer
+      description: |
+        Static API key issued by the operator command (design Q5): `Authorization: Bearer <key>`.
+        The key identifies the tenant. OIDC may replace this later without changing any path or body.
+
+        A key carries scopes. Without the scope an operation needs, the answer is `403 forbidden`:
+        `ledger:read` for every `GET`, `ledger:close` for `closePeriod`, and `ledger:write` for every
+        other `POST`. No scope includes another.
+
+        `ledger:system` is needed as well as `ledger:write` to post, reserve, commit, void or reverse an
+        entry with a line on a `SYSTEM_ONLY` account. Without it the answer is `403 forbidden` with
+        `account_id` and `line_no` of the first such line.
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Opaque, 1 to 255 visible ASCII characters; a UUID is recommended. Scoped to the tenant.
+      schema: { type: string, minLength: 1, maxLength: 255, pattern: '^[\x21-\x7E]+$' }
+    Traceparent:
+      name: traceparent
+      in: header
+      required: false
+      description: W3C Trace Context. Copied into the emitted event.
+      schema: { type: string, pattern: '^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$' }
+    LedgerId:
+      name: ledger_id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Uuid' }
+    AccountId:
+      name: account_id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Uuid' }
+    EntryId:
+      name: entry_id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Uuid' }
+
+  headers:
+    IdempotentReplayed:
+      description: Present and `true` when this response is a stored replay of an earlier outcome (success or business failure).
+      schema: { type: string, enum: ['true'] }
+    RetryAfter:
+      description: Seconds to wait before retrying; a `POST` keeps the same Idempotency-Key.
+      schema: { type: integer, minimum: 1 }
+
+  responses:
+    BadRequest:
+      description: '`validation-failed` or `idempotency-key-missing`'
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthenticated:
+      description: '`unauthenticated`'
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: '`forbidden`: the API key lacks the scope this operation needs, or `ledger:system` for a `SYSTEM_ONLY` account'
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: '`not-found`, also for ids that belong to another tenant'
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Conflict:
+      description: |
+        Conflicts with current state: `idempotency-key-reused`, `idempotency-key-in-progress`, `duplicate-external-ref`, `duplicate-code`,
+        `limit-exceeded`, `account-closed`, `period-closed`, `already-resolved`, `already-reversed`,
+        `close-in-future`
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unprocessable:
+      description: |
+        Can never succeed as written: `unbalanced-entry`, `invalid-entry`, `unknown-account`, `not-pending`,
+        `not-reversible`, `close-not-forward`
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    RetryExhausted:
+      description: '`retry-exhausted`: the service is busy and nothing was stored. Safe to retry; send a `POST` again with the same Idempotency-Key'
+      headers:
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Internal:
+      description: '`internal`; the trace id is in `instance`'
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+
+  schemas:
+    Uuid:
+      type: string
+      format: uuid
+      description: UUIDv7 generated by Bahi (ADR-0009). Never derive ordering from it.
+    Date:
+      type: string
+      format: date
+      description: Calendar date in the Asia/Kolkata business calendar, `YYYY-MM-DD`.
+    Timestamp:
+      type: string
+      format: date-time
+      description: RFC 3339 instant in UTC.
+
+    AmountMinor:
+      type: string
+      description: Positive amount in minor units, base-10 integer string, at most 9223372036854775807.
+      pattern: '^[1-9][0-9]{0,18}$'
+      maxLength: 19
+      examples: ['1180000']
+    TotalMinor:
+      type: string
+      description: Non-negative total in minor units, base-10 integer string.
+      pattern: '^(0|[1-9][0-9]{0,18})$'
+      maxLength: 19
+    SignedMinor:
+      type: string
+      description: Signed amount in minor units, base-10 integer string; `-0` is not allowed.
+      pattern: '^(0|-?[1-9][0-9]{0,18})$'
+      maxLength: 20
+
+    AssetCode:
+      type: string
+      description: '`INR`-style ISO 4217 code for currencies; an instrument code (e.g. ISIN-like) for securities.'
+      pattern: '^[A-Z0-9][A-Z0-9._-]{0,31}$'
+    AccountCode:
+      type: string
+      description: Unique within a ledger. A colon is a naming convention for sub-ledgers (`2100:sup-x`), not a hierarchy.
+      pattern: '^[A-Za-z0-9:_-]{1,64}$'
+    AccountType:
+      type: string
+      enum: [asset, liability, equity, income, expense]
+    AccountFlag:
+      type: string
+      enum: [DEBITS_MUST_NOT_EXCEED_CREDITS, CREDITS_MUST_NOT_EXCEED_DEBITS, SYSTEM_ONLY]
+      description: |
+        Immutable after creation. Only an API key with the scope `ledger:system` can move an account that
+        has `SYSTEM_ONLY`. Creating or reading such an account does not need that scope.
+    Direction:
+      type: string
+      enum: [debit, credit]
+
+    CreateAssetRequest:
+      type: object
+      additionalProperties: false
+      required: [code, kind, scale]
+      properties:
+        code: { $ref: '#/components/schemas/AssetCode' }
+        kind: { type: string, enum: [currency, security] }
+        scale: { type: integer, minimum: 0, maximum: 8 }
+    Asset:
+      type: object
+      required: [code, kind, scale, created_at]
+      properties:
+        code: { $ref: '#/components/schemas/AssetCode' }
+        kind: { type: string, enum: [currency, security] }
+        scale: { type: integer, minimum: 0, maximum: 8 }
+        created_at: { $ref: '#/components/schemas/Timestamp' }
+
+    CreateLedgerRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        template:
+          type: string
+          enum: [in-smb-trading]
+          description: Chart template applied in the same transaction.
+    Ledger:
+      type: object
+      required: [id, name, closed_through, created_at]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        name: { type: string }
+        closed_through:
+          description: Close watermark; `null` if the ledger was never closed.
+          oneOf:
+            - $ref: '#/components/schemas/Date'
+            - type: 'null'
+        created_at: { $ref: '#/components/schemas/Timestamp' }
+    CreateLedgerResponse:
+      type: object
+      required: [ledger, accounts]
+      properties:
+        ledger: { $ref: '#/components/schemas/Ledger' }
+        accounts:
+          type: array
+          description: Accounts created from the template; empty without one.
+          items: { $ref: '#/components/schemas/Account' }
+    ClosePeriodRequest:
+      type: object
+      additionalProperties: false
+      required: [closed_through]
+      properties:
+        closed_through: { $ref: '#/components/schemas/Date' }
+    PeriodClose:
+      type: object
+      required: [ledger_id, closed_through, closed_at, closed_by]
+      properties:
+        ledger_id: { $ref: '#/components/schemas/Uuid' }
+        closed_through: { $ref: '#/components/schemas/Date' }
+        previous_closed_through:
+          oneOf:
+            - $ref: '#/components/schemas/Date'
+            - type: 'null'
+        closed_at: { $ref: '#/components/schemas/Timestamp' }
+        closed_by: { type: string, description: Name of the API key's principal. }
+
+    NewAccount:
+      type: object
+      additionalProperties: false
+      required: [code, name, type, asset]
+      properties:
+        code: { $ref: '#/components/schemas/AccountCode' }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        type: { $ref: '#/components/schemas/AccountType' }
+        asset: { $ref: '#/components/schemas/AssetCode' }
+        flags:
+          type: array
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/AccountFlag' }
+          default: []
+    CreateAccountsRequest:
+      type: object
+      additionalProperties: false
+      required: [ledger_id, accounts]
+      properties:
+        ledger_id: { $ref: '#/components/schemas/Uuid' }
+        accounts:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          description: All or nothing. Cap is provisional (design Q14).
+          items: { $ref: '#/components/schemas/NewAccount' }
+    CreateAccountsResponse:
+      type: object
+      required: [accounts]
+      properties:
+        accounts:
+          type: array
+          items: { $ref: '#/components/schemas/Account' }
+    Account:
+      type: object
+      required: [id, ledger_id, code, name, type, asset, flags, closed, created_at]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        ledger_id: { $ref: '#/components/schemas/Uuid' }
+        code: { $ref: '#/components/schemas/AccountCode' }
+        name: { type: string }
+        type: { $ref: '#/components/schemas/AccountType' }
+        asset: { $ref: '#/components/schemas/AssetCode' }
+        flags:
+          type: array
+          items: { $ref: '#/components/schemas/AccountFlag' }
+        closed: { type: boolean }
+        created_at: { $ref: '#/components/schemas/Timestamp' }
+
+    ExternalRef:
+      type: object
+      additionalProperties: false
+      required: [system, id]
+      description: Caller's own reference. Unique per ledger; a second use answers `409 duplicate-external-ref`.
+      properties:
+        system: { type: string, pattern: '^[a-z0-9][a-z0-9._-]{0,63}$' }
+        id: { type: string, minLength: 1, maxLength: 255 }
+
+    EntryLineInput:
+      type: object
+      additionalProperties: false
+      required: [direction, amount_minor]
+      description: Exactly one of `account_id` or `account_code` (design Q6). The asset is the account's.
+      properties:
+        account_id: { $ref: '#/components/schemas/Uuid' }
+        account_code: { $ref: '#/components/schemas/AccountCode' }
+        direction: { $ref: '#/components/schemas/Direction' }
+        amount_minor: { $ref: '#/components/schemas/AmountMinor' }
+      oneOf:
+        - required: [account_id]
+          not: { required: [account_code] }
+        - required: [account_code]
+          not: { required: [account_id] }
+    CreateEntryRequest:
+      type: object
+      additionalProperties: false
+      required: [ledger_id, mode, effective_date, lines]
+      properties:
+        ledger_id: { $ref: '#/components/schemas/Uuid' }
+        mode: { type: string, enum: [post, pending] }
+        effective_date: { $ref: '#/components/schemas/Date' }
+        description: { type: string, maxLength: 500 }
+        external_ref: { $ref: '#/components/schemas/ExternalRef' }
+        lines:
+          type: array
+          minItems: 2
+          maxItems: 500
+          description: Cap is provisional (design Q14).
+          items: { $ref: '#/components/schemas/EntryLineInput' }
+    CommitEntryRequest:
+      type: object
+      additionalProperties: false
+      required: [effective_date]
+      properties:
+        effective_date: { $ref: '#/components/schemas/Date' }
+        description: { type: string, maxLength: 500 }
+    VoidEntryRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        description: { type: string, maxLength: 500 }
+    ReverseEntryRequest:
+      type: object
+      additionalProperties: false
+      required: [effective_date]
+      properties:
+        effective_date: { $ref: '#/components/schemas/Date' }
+        description: { type: string, maxLength: 500 }
+
+    EntryLine:
+      type: object
+      required: [line_no, account_id, account_code, asset, direction, amount_minor, book]
+      properties:
+        line_no: { type: integer, minimum: 1 }
+        account_id: { $ref: '#/components/schemas/Uuid' }
+        account_code: { $ref: '#/components/schemas/AccountCode' }
+        asset: { $ref: '#/components/schemas/AssetCode' }
+        direction: { $ref: '#/components/schemas/Direction' }
+        amount_minor: { $ref: '#/components/schemas/AmountMinor' }
+        book: { type: string, enum: [posted, pending] }
+    Entry:
+      type: object
+      required: [id, ledger_id, kind, status, effective_date, lines, content_hash, created_at]
+      description: |
+        `kind` is what was written; `status` is derived and can change over time:
+
+        | kind | status |
+        |------|--------|
+        | post | `posted`, or `reversed` once a reversal exists |
+        | pending | `pending`, then `committed` or `voided` |
+        | commit | `posted`, or `reversed` once a reversal exists |
+        | void | `void` |
+
+        A replayed response (`Idempotent-Replayed: true`) is the body as stored at creation, so its
+        `status` may be stale. Read `GET /entries/{id}` for the current state.
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        ledger_id: { $ref: '#/components/schemas/Uuid' }
+        kind: { type: string, enum: [post, pending, commit, void] }
+        status: { type: string, enum: [posted, reversed, pending, committed, voided, void] }
+        effective_date: { $ref: '#/components/schemas/Date' }
+        description: { type: [string, 'null'] }
+        external_ref:
+          oneOf:
+            - $ref: '#/components/schemas/ExternalRef'
+            - type: 'null'
+        lines:
+          type: array
+          description: Empty for `void` entries.
+          items: { $ref: '#/components/schemas/EntryLine' }
+        reverses_entry_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
+        reversed_by: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
+        resolves_entry_id: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
+        resolved_by: { oneOf: [{ $ref: '#/components/schemas/Uuid' }, { type: 'null' }] }
+        content_hash:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: SHA-256 (hex) over the canonical serialisation of the entry and its lines; `bahi verify` recomputes it.
+        created_at: { $ref: '#/components/schemas/Timestamp' }
+
+    Balance:
+      type: object
+      additionalProperties: false
+      required: [account_id, asset, debits_posted, credits_posted, debits_pending, credits_pending,
+                 balance_minor, available_minor, version]
+      properties:
+        account_id: { $ref: '#/components/schemas/Uuid' }
+        asset: { $ref: '#/components/schemas/AssetCode' }
+        debits_posted: { $ref: '#/components/schemas/TotalMinor' }
+        credits_posted: { $ref: '#/components/schemas/TotalMinor' }
+        debits_pending: { $ref: '#/components/schemas/TotalMinor' }
+        credits_pending: { $ref: '#/components/schemas/TotalMinor' }
+        balance_minor: { $ref: '#/components/schemas/SignedMinor' }
+        available_minor: { $ref: '#/components/schemas/SignedMinor' }
+        version:
+          type: integer
+          minimum: 0
+          description: Incremented on every change to this account's balance row; matches the event stream.
+    AsOfBalance:
+      type: object
+      additionalProperties: false
+      required: [account_id, asset, as_of, debits_posted, credits_posted, balance_minor]
+      properties:
+        account_id: { $ref: '#/components/schemas/Uuid' }
+        asset: { $ref: '#/components/schemas/AssetCode' }
+        as_of: { $ref: '#/components/schemas/Date' }
+        debits_posted: { $ref: '#/components/schemas/TotalMinor' }
+        credits_posted: { $ref: '#/components/schemas/TotalMinor' }
+        balance_minor: { $ref: '#/components/schemas/SignedMinor' }
+
+    StatementLine:
+      type: object
+      required: [entry_id, line_no, effective_date, direction, amount_minor, running_balance_minor]
+      properties:
+        entry_id: { $ref: '#/components/schemas/Uuid' }
+        line_no: { type: integer, minimum: 1 }
+        effective_date: { $ref: '#/components/schemas/Date' }
+        description: { type: [string, 'null'] }
+        direction: { $ref: '#/components/schemas/Direction' }
+        amount_minor: { $ref: '#/components/schemas/AmountMinor' }
+        running_balance_minor: { $ref: '#/components/schemas/SignedMinor' }
+    Statement:
+      type: object
+      required: [account_id, asset, from, to, opening_balance_minor, lines, next_cursor]
+      properties:
+        account_id: { $ref: '#/components/schemas/Uuid' }
+        asset: { $ref: '#/components/schemas/AssetCode' }
+        from: { $ref: '#/components/schemas/Date' }
+        to: { $ref: '#/components/schemas/Date' }
+        opening_balance_minor: { $ref: '#/components/schemas/SignedMinor' }
+        lines:
+          type: array
+          items: { $ref: '#/components/schemas/StatementLine' }
+        next_cursor: { type: [string, 'null'] }
+
+    ProblemType:
+      type: string
+      enum:
+        - urn:bahi:problem:validation-failed
+        - urn:bahi:problem:idempotency-key-missing
+        - urn:bahi:problem:unauthenticated
+        - urn:bahi:problem:forbidden
+        - urn:bahi:problem:not-found
+        - urn:bahi:problem:unbalanced-entry
+        - urn:bahi:problem:invalid-entry
+        - urn:bahi:problem:unknown-account
+        - urn:bahi:problem:not-pending
+        - urn:bahi:problem:not-reversible
+        - urn:bahi:problem:close-not-forward
+        - urn:bahi:problem:close-in-future
+        - urn:bahi:problem:idempotency-key-reused
+        - urn:bahi:problem:idempotency-key-in-progress
+        - urn:bahi:problem:duplicate-external-ref
+        - urn:bahi:problem:duplicate-code
+        - urn:bahi:problem:limit-exceeded
+        - urn:bahi:problem:account-closed
+        - urn:bahi:problem:period-closed
+        - urn:bahi:problem:already-resolved
+        - urn:bahi:problem:already-reversed
+        - urn:bahi:problem:retry-exhausted
+        - urn:bahi:problem:internal
+      description: |
+        Clients must treat an unknown `type` as its HTTP status class: new types may be added within v1.
+    Problem:
+      type: object
+      required: [type, title, status]
+      description: RFC 9457. Extension members by type are listed in `x-extensions`.
+      properties:
+        type: { $ref: '#/components/schemas/ProblemType' }
+        title: { type: string, description: Fixed per type. }
+        status: { type: integer, minimum: 400, maximum: 599 }
+        detail: { type: string, description: Human-readable; may change. Do not parse. }
+        instance: { type: string, description: 'Trace id as `urn:trace:<id>`.' }
+        errors:
+          type: array
+          description: '`validation-failed` only.'
+          items:
+            type: object
+            required: [pointer, reason]
+            properties:
+              pointer: { type: string, description: JSON Pointer into the request body, or `header:<name>` / `query:<name>`. }
+              reason: { type: string }
+        asset: { $ref: '#/components/schemas/AssetCode' }
+        debits_minor: { $ref: '#/components/schemas/TotalMinor' }
+        credits_minor: { $ref: '#/components/schemas/TotalMinor' }
+        line_no: { type: integer, minimum: 1 }
+        account_id: { $ref: '#/components/schemas/Uuid' }
+        entry_id: { $ref: '#/components/schemas/Uuid' }
+        closed_through: { $ref: '#/components/schemas/Date' }
+        resolved_by: { $ref: '#/components/schemas/Uuid' }
+        reversed_by: { $ref: '#/components/schemas/Uuid' }
+        today: { $ref: '#/components/schemas/Date' }
+      x-extensions:
+        forbidden: [account_id, line_no] # only for a SYSTEM_ONLY account
+        unbalanced-entry: [asset, debits_minor, credits_minor]
+        unknown-account: [line_no]
+        duplicate-external-ref: [entry_id]
+        limit-exceeded: [account_id, line_no]
+        account-closed: [account_id]
+        period-closed: [closed_through]
+        close-not-forward: [closed_through]
+        close-in-future: [today]
+        already-resolved: [resolved_by]
+        already-reversed: [reversed_by]
+        validation-failed: [errors]

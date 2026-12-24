@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Bahi CloudEvents 1.0 envelope (structured JSON mode)",
+  "description": "Every Bahi event on topic `ledger.entries.v1`. Delivery is at-least-once: dedupe on `id`. Kafka key = `partitionkey` = ledger id.",
+  "type": "object",
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "partitionkey",
+    "tenantid",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "const": "1.0"
+    },
+    "id": {
+      "$ref": "defs.schema.json#/$defs/Uuid",
+      "description": "Event id (outbox `event_id`), stable across redelivery."
+    },
+    "source": {
+      "type": "string",
+      "pattern": "^urn:bahi:ledger:[0-9a-f-]{36}$"
+    },
+    "type": {
+      "enum": [
+        "ledger.entry.posted.v1",
+        "ledger.entry.pending.v1",
+        "ledger.entry.voided.v1",
+        "ledger.period.closed.v1"
+      ]
+    },
+    "subject": {
+      "type": "string",
+      "description": "Entry id for entry events; ledger id for period.closed."
+    },
+    "time": {
+      "$ref": "defs.schema.json#/$defs/Timestamp",
+      "description": "Commit time of the entry (`created_at`), not publish time."
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "dataschema": {
+      "type": "string",
+      "pattern": "^urn:bahi:schema:ledger\\.[a-z.]+\\.v[0-9]+$"
+    },
+    "partitionkey": {
+      "$ref": "defs.schema.json#/$defs/Uuid",
+      "description": "CloudEvents partitioning extension: the ledger id (design Q13)."
+    },
+    "tenantid": {
+      "$ref": "defs.schema.json#/$defs/Uuid",
+      "description": "Bahi extension. Consumers must filter by tenant: the topic is shared."
+    },
+    "traceparent": {
+      "type": "string",
+      "description": "CloudEvents distributed-tracing extension, copied from the request."
+    },
+    "data": {
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "ledger.entry.posted.v1"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "dataschema": {
+            "const": "urn:bahi:schema:ledger.entry.posted.v1"
+          },
+          "data": {
+            "$ref": "ledger.entry.posted.v1.schema.json"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "ledger.entry.pending.v1"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "dataschema": {
+            "const": "urn:bahi:schema:ledger.entry.pending.v1"
+          },
+          "data": {
+            "$ref": "ledger.entry.pending.v1.schema.json"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "ledger.entry.voided.v1"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "dataschema": {
+            "const": "urn:bahi:schema:ledger.entry.voided.v1"
+          },
+          "data": {
+            "$ref": "ledger.entry.voided.v1.schema.json"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "ledger.period.closed.v1"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "dataschema": {
+            "const": "urn:bahi:schema:ledger.period.closed.v1"
+          },
+          "data": {
+            "$ref": "ledger.period.closed.v1.schema.json"
+          }
+        }
+      }
+    }
+  ]
+}

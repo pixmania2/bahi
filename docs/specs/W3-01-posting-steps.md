@@ -15,7 +15,7 @@
 | P1 | Begin the mutation transaction at READ COMMITTED; `set_config('app.tenant_id', $tenant, true)`; `SET LOCAL lock_timeout = '5s'`. | ADR-0010, ADR-0001 |
 | P2 | Savepoint `before_work`. | Lets a business error roll back the work but still store its outcome |
 | P3 | Shared transaction-level advisory lock keyed by the ledger; if the entry has an external reference that the ledger already uses → `duplicate-external-ref` (T3); read the watermark; `effective_date <= watermark` → `period-closed`. Then read `created_at = clock_timestamp()`. | ADR-0011, invariant 7; T3 |
-| P4 | Resolve accounts by id or by code within the ledger. | W2-05 V3 |
+| P4 | Resolve accounts by id or by code within the ledger. If one of them is `SYSTEM_ONLY` and the API key lacks `ledger:system` → `forbidden`, not stored. | W2-05 V3; M2-13 |
 | P5 | Lock the touched balance rows through **the one helper**: `ORDER BY account_id FOR NO KEY UPDATE`. | ADR-0001 |
 | P6 | `ledger.NewEntry`, then `ledger.Apply` against the locked rows. Entry id = UUIDv7. | W2-05 rules |
 | P7 | Insert the entry and its lines; relative update of the balance rows, `version = version + 1`. | ADR-0002 |

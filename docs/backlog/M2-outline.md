@@ -58,9 +58,9 @@ apply to it. `make demo` gains a statement and its breaks.
 ## Events
 
 **M2-06 · Pinned contract copy and event schema validation** ([design §7.4](../design.md#74-events-adr-0004), Q3 in [§17](../design.md#17-open-questions-for-the-owner)).
-A read-only copy of the platform contract in `bahi/api/`, at a tagged version, and a CI check that the copy matches the tag. Drafts are
-not copied, so the contract must leave draft first. With the schemas at hand, a second CI check validates every event that Bahi
-writes against the CloudEvents schemas. M1 compares events with the contract's fields in Go tests, but does not run the schemas.
+Built in PR 67. `bahi/api/` is a read-only copy of the platform contract at the version named in `api/PIN`, and CI checks that the copy
+matches. The tests validate every event that Bahi writes against the CloudEvents schemas. Left: take the contract out of draft, tag
+it, and pin the tag instead of a commit.
 This comes before the relay, so that a wrong event is found before anyone can receive it.
 
 **M2-07 · Relay** ([design §8.4](../design.md#84-outbox-relay-and-ordering), [§8.3](../design.md#83-failure-in-the-middle), [ADR-0004](../adr/0004-event-publication.md)).
@@ -89,7 +89,7 @@ runs. The outbox insert must still follow the balance updates, or the event orde
 Found while closing M1. The original M2 list had none of them.
 
 **M2-11 · Purge of idempotency keys** ([design §7.1](../design.md#71-idempotency-adr-0003-option-b), [§11](../design.md#11-security-and-threat-model)).
-Keys are promised for 7 days, but nothing deletes them, so the table only grows. A `bahi` sub-command, run on a schedule, deletes older
+*Built: `bahi purge`.* Keys are promised for 7 days, but in M1 nothing deletes them, so the table only grows. A `bahi` sub-command, run on a schedule, deletes older
 keys in small batches as `bahi_maint`, the role that exists for this. A test shows that a key younger than 7 days is never deleted, and
 that `bahi verify` stays clean after a purge.
 
@@ -98,5 +98,5 @@ When the pool is empty, a request waits until its client leaves. It should give 
 `Retry-After`, as a lock timeout does today. Nothing was stored, so the client can retry with the same key.
 
 **M2-13 · Enforce `SYSTEM_ONLY`** ([design §11](../design.md#11-security-and-threat-model), Q12 in [§17](../design.md#17-open-questions-for-the-owner)).
-Refuse a line on a `SYSTEM_ONLY` account unless the key has the scope `ledger:system`. The spec has to say whether commit, void and
-reversal need the scope too. Munshi needs this for its tax and stock accounts. It is the last of the three, because no client uses the flag yet.
+Built, by [its spec](../specs/M2-13-system-only.md): a line on a `SYSTEM_ONLY` account is refused unless the key has the scope
+`ledger:system`, for commit, void and reversal too. Munshi needs this for its tax and stock accounts.

@@ -39,6 +39,7 @@ func (h *handlers) commitEntry(w http.ResponseWriter, r *http.Request) {
 	h.actOn(w, r, "entry_id", "commit entry", req, func(ctx context.Context, m store.Idempotency, pending uuid.UUID) (store.Response, error) {
 		in := store.ResolveInput{Pending: pending, EffectiveDate: date, Description: req.Description}
 		in.CreatedBy, in.Traceparent = origin(ctx)
+		in.MaySystem = maySystem(ctx)
 		return h.store.CommitEntry(ctx, m, in, entryRenderer(ctx))
 	})
 }
@@ -57,6 +58,7 @@ func (h *handlers) voidEntry(w http.ResponseWriter, r *http.Request) {
 	h.actOn(w, r, "entry_id", "void entry", req, func(ctx context.Context, m store.Idempotency, pending uuid.UUID) (store.Response, error) {
 		in := store.ResolveInput{Pending: pending, Description: req.Description}
 		in.CreatedBy, in.Traceparent = origin(ctx)
+		in.MaySystem = maySystem(ctx)
 		return h.store.VoidEntry(ctx, m, in, entryRenderer(ctx))
 	})
 }
