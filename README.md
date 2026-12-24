@@ -48,7 +48,7 @@ bahi verify (this tenant)
 
 1. Install Go (any recent version; the pinned toolchain in `go.mod` downloads itself) and Docker.
 2. `make test` runs all tests with the race detector, including database tests that start a PostgreSQL 16 container (Docker must be running); `go test -short ./...` skips the database tests; `make lint` installs the pinned golangci-lint into `./bin` and runs it.
-3. `go run ./cmd/bahi --help` lists the sub-commands (`serve`, `relay`, `verify`, `admin`).
+3. `go run ./cmd/bahi --help` lists the sub-commands (`serve`, `relay`, `verify`, `purge`, `admin`).
 4. `make up` starts Postgres from `../money-stack-platform` (override with `PLATFORM_DIR=...`).
 5. `make migrate` creates the database roles (`deploy/bootstrap.sql`, needs `psql`) and runs the goose migrations as `bahi_owner`; it is safe to run again.
 6. `make generate` regenerates the typed queries in `internal/store/db` from `internal/store/queries/*.sql` with the pinned sqlc; CI fails if the committed code is stale (`make sqlc-check`).
@@ -71,6 +71,9 @@ bahi verify (this tenant)
 13. `make verify` checks the ledger invariants of [design §9](docs/design.md) on the whole database and prints the rows that
    break one. It only reads, and it is safe to run while the API is serving. `./bin/bahi verify --tenant <id>` checks one tenant and
    `--json` prints the report as JSON. Exit code: 0 clean, 2 violations found, 1 the checks could not run.
+14. `make purge` deletes the idempotency keys of every tenant that were last claimed more than 7 days ago. Nothing runs it by itself: on
+   a server, schedule `bahi purge` once a day, for example with cron, and set `BAHI_MAINT_DATABASE_URL`. It is safe to run while the
+   API is serving, and safe to stop and run again.
 
 ## Metrics, traces and dashboard
 

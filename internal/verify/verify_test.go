@@ -178,6 +178,32 @@ func TestCleanLedger(t *testing.T) {
 	}
 }
 
+// Purging the idempotency keys (`bahi purge`) breaks no invariant.
+func TestCleanAfterPurge(t *testing.T) {
+	b := newBooks(t)
+	ctx := context.Background()
+	if _, err := testdb.Pool(t, testdb.Superuser).Exec(ctx, `update idempotency_keys
+		set created_at = created_at - interval '8 days', lease_until = lease_until - interval '8 days'
+		where tenant_id = $1`, b.tenant); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(ctx, testdb.URL(t, testdb.Maint))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if n, err := store.PurgeKeys(ctx, conn); err != nil || n != int64(b.keys) {
+		t.Fatalf("purged %d keys, %v; want %d", n, err, b.keys)
+	}
+	r, err := Run(ctx, testdb.Pool(t, testdb.Verify), b.tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Clean || r.Entries != 9 {
+		t.Errorf("report = %+v", r)
+	}
+}
+
 // Each case damages the ledger in one way and names every check that must
 // report it. No other check may fail.
 //
