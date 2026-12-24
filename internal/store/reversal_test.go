@@ -26,8 +26,10 @@ func (p poster) mustPostID(key string, debit, credit uuid.UUID, amount int64) uu
 // reverse reverses an entry, dated testDate.
 func (p poster) reverse(key string, original uuid.UUID) (Response, error) {
 	date, _ := ledger.ParseDate(testDate)
-	return p.s.ReverseEntry(context.Background(), p.idem(key),
-		ReverseInput{Original: original, EffectiveDate: date, CreatedBy: "test"}, plain)
+	return resend(func() (Response, error) {
+		return p.s.ReverseEntry(context.Background(), p.idem(key),
+			ReverseInput{Original: original, EffectiveDate: date, CreatedBy: "test"}, plain)
+	})
 }
 
 func (p poster) startReverse(key string, original uuid.UUID) <-chan result {
@@ -102,10 +104,7 @@ func TestReverseWaitsForClose(t *testing.T) {
 	tx, commit := p.holdTx(`select pg_advisory_xact_lock($1::integer, $2::integer)`, ledgerLockClass, ledgerLockKey(p.ledger))
 	r := p.startReverse("k", original)
 	waitBlocked(t, 1)
-	if _, err := tx.Exec(context.Background(), `insert into period_closes (tenant_id, ledger_id, closed_through, closed_at, closed_by)
-		values ($1, $2, $3::text::date, clock_timestamp(), 'test')`, p.tenant, p.ledger, testDate); err != nil {
-		t.Fatal(err)
-	}
+	p.plantClose(tx)
 	commit()
 	if r := <-r; r.err != nil || r.resp.Status != 409 {
 		t.Errorf("reversal into the period closed meanwhile: %+v, want 409", r)

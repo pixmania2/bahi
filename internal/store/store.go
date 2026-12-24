@@ -30,6 +30,10 @@ type Config struct {
 	StatementTimeout time.Duration
 	// Lease is how long an attempt holds an idempotency key (DefaultLease).
 	Lease time.Duration
+	// Strategy is how concurrent mutations are kept apart (LockFirst).
+	Strategy Strategy
+	// Attempts is how often Serializable runs a mutation (DefaultAttempts).
+	Attempts int
 	// Hooks is for the fault tests only. Leave it nil.
 	Hooks Hooks
 }
@@ -43,8 +47,10 @@ var ErrNoTenant = errors.New("store: tenant id is required")
 // that reads or writes tenant data goes through InTenantTx, so the tenant
 // setting can never be forgotten.
 type Store struct {
-	pool *pgxpool.Pool
-	cfg  Config
+	pool     *pgxpool.Pool
+	cfg      Config
+	strategy strategy // the one that cfg.Strategy names
+	counters counters
 }
 
 // New returns a Store over pool. The pool must log in as bahi_app, the role
@@ -59,6 +65,19 @@ func New(pool *pgxpool.Pool, cfg Config) (*Store, error) {
 	if cfg.Lease == 0 {
 		cfg.Lease = DefaultLease
 	}
+	if cfg.Strategy == "" {
+		cfg.Strategy = LockFirst
+	}
+	if cfg.Attempts == 0 {
+		cfg.Attempts = DefaultAttempts
+	}
+	if cfg.Attempts < 0 {
+		return nil, fmt.Errorf("store: the number of attempts must not be negative (%d)", cfg.Attempts)
+	}
+	strategy, ok := strategies[cfg.Strategy]
+	if !ok {
+		return nil, fmt.Errorf("store: unknown concurrency strategy %q, want one of: %s", cfg.Strategy, strategyNames())
+	}
 	if cfg.Lease < 0 {
 		return nil, fmt.Errorf("store: the lease must not be negative (%v)", cfg.Lease)
 	}
@@ -68,10 +87,11 @@ func New(pool *pgxpool.Pool, cfg Config) (*Store, error) {
 		return nil, fmt.Errorf("store: timeouts must be at least 1ms (lock %v, statement %v)",
 			cfg.LockTimeout, cfg.StatementTimeout)
 	}
-	return &Store{pool: pool, cfg: cfg}, nil
+	return &Store{pool: pool, cfg: cfg, strategy: strategy}, nil
 }
 
 // InTenantTx runs fn in one READ COMMITTED transaction scoped to tenantID.
+// Mutations of the journal use withStrategy instead.
 //
 // Steps, in order:
 //  1. Begin the transaction.

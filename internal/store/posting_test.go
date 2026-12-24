@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/pixmania2/bahi/internal/ledger"
+	"github.com/pixmania2/bahi/internal/store/db"
 	"github.com/pixmania2/bahi/internal/testdb"
 )
 
@@ -69,8 +70,20 @@ var plain = EntryRenderer{
 	},
 }
 
+// resend runs a mutation as a client would (spec W5-01, R9): if the store
+// gave up after repeated conflicts, it sends the same request with the same
+// key again, up to 5 times. This only happens under Serializable.
+func resend(send func() (Response, error)) (Response, error) {
+	for try := 0; ; try++ {
+		resp, err := send()
+		if !errors.Is(err, ErrRetriesExhausted) || try == 5 {
+			return resp, err
+		}
+	}
+}
+
 func (p poster) post(key string, in PostInput) (Response, error) {
-	return p.s.PostEntry(context.Background(), p.idem(key), in, plain)
+	return resend(func() (Response, error) { return p.s.PostEntry(context.Background(), p.idem(key), in, plain) })
 }
 
 func (p poster) mustPost(key string, in PostInput) Response {
@@ -118,6 +131,20 @@ func (p poster) holdTx(sql string, args ...any) (tx pgx.Tx, commit func()) {
 		if err := tx.Commit(ctx); err != nil {
 			p.t.Fatal(err)
 		}
+	}
+}
+
+// plantClose closes the ledger through testDate in tx, which must hold the
+// ledger lock. It writes what a close writes, apart from the event.
+func (p poster) plantClose(tx pgx.Tx) {
+	p.t.Helper()
+	ctx := context.Background()
+	if _, err := tx.Exec(ctx, `insert into period_closes (tenant_id, ledger_id, closed_through, closed_at, closed_by)
+		values ($1, $2, $3::text::date, clock_timestamp(), 'test')`, p.tenant, p.ledger, testDate); err != nil {
+		p.t.Fatal(err)
+	}
+	if err := db.New(tx).RaiseCloses(ctx, p.ledger); err != nil {
+		p.t.Fatal(err)
 	}
 }
 
@@ -329,10 +356,7 @@ func TestPostingWaitsForClose(t *testing.T) {
 	tx, commit := p.holdTx(lock, ledgerLockClass, ledgerLockKey(p.ledger))
 	early := p.start("closed", in)
 	waitBlocked(t, 1)
-	if _, err := tx.Exec(context.Background(), `insert into period_closes (tenant_id, ledger_id, closed_through, closed_at, closed_by)
-		values ($1, $2, $3::text::date, clock_timestamp(), 'test')`, p.tenant, p.ledger, testDate); err != nil {
-		t.Fatal(err)
-	}
+	p.plantClose(tx)
 	commit()
 	if r := <-early; r.err != nil || r.resp.Status != 409 {
 		t.Errorf("posting into the period closed meanwhile: %+v, want 409", r)

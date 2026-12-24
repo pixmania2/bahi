@@ -41,7 +41,7 @@ func (s *Store) VoidEntry(ctx context.Context, m Idempotency, in ResolveInput, r
 
 func (s *Store) resolve(ctx context.Context, m Idempotency, kind ledger.Kind, in ResolveInput, render EntryRenderer) (Response, error) {
 	return s.mutate(ctx, m, render.Failure, func(tx pgx.Tx) (Response, uuid.UUID, error) {
-		e, err := resolve(ctx, db.New(tx), m.Tenant, kind, in)
+		e, err := resolve(ctx, db.New(tx), s.strategy, m.Tenant, kind, in)
 		if err != nil {
 			return Response{}, uuid.Nil, err
 		}
@@ -52,7 +52,7 @@ func (s *Store) resolve(ctx context.Context, m Idempotency, kind ledger.Kind, in
 
 // resolve is steps P3 to P8 of docs/specs/W3-01-posting-steps.md for a commit
 // or a void. It takes the same locks in the same order as post.
-func resolve(ctx context.Context, q *db.Queries, tenant uuid.UUID, kind ledger.Kind, in ResolveInput) (Entry, error) {
+func resolve(ctx context.Context, q *db.Queries, st strategy, tenant uuid.UUID, kind ledger.Kind, in ResolveInput) (Entry, error) {
 	// Read before any lock, to learn which ledger and accounts to lock. That
 	// is safe because an entry and its lines never change. Only whether it
 	// is resolved can change, and that is read again below.
@@ -66,7 +66,7 @@ func resolve(ctx context.Context, q *db.Queries, tenant uuid.UUID, kind ledger.K
 
 	// P3: the ledger lock first.
 	ledgerID := uuid.UUID(pending.LedgerID)
-	found, err := lockLedger(ctx, q, ledgerID)
+	found, err := st.lockLedger(ctx, q, ledgerID)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -97,7 +97,7 @@ func resolve(ctx context.Context, q *db.Queries, tenant uuid.UUID, kind ledger.K
 	for i, l := range pending.Lines {
 		ids[i] = uuid.UUID(l.AccountID)
 	}
-	before, err := balanceRows.lock(ctx, q, ids)
+	before, err := st.readBalances(ctx, q, ids)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -128,7 +128,7 @@ func resolve(ctx context.Context, q *db.Queries, tenant uuid.UUID, kind ledger.K
 	e := Entry{Entry: entry, CreatedAt: createdAt, AccountCodes: pending.AccountCodes}
 
 	// P7, P8.
-	return e, record(ctx, q, tenant, e, pending.Lines, before, after, in.CreatedBy, in.Traceparent)
+	return e, record(ctx, q, st, tenant, e, pending.Lines, before, after, in.CreatedBy, in.Traceparent)
 }
 
 // checkUnresolved returns ledger.ErrAlreadyResolved if a commit or void of

@@ -76,7 +76,7 @@ func (tenantAuth) Authenticate(_ context.Context, r *http.Request) (auth.Princip
 
 func newServer(t *testing.T) *httptest.Server {
 	t.Helper()
-	st, err := store.New(testdb.Pool(t, testdb.App), store.Config{})
+	st, err := store.New(testdb.Pool(t, testdb.App), store.Config{Strategy: store.Strategy(os.Getenv("BAHI_CONCURRENCY_STRATEGY"))})
 	if err != nil {
 		t.Fatal(err)
 	}

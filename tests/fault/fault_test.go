@@ -195,7 +195,7 @@ type service struct {
 func newService(t *testing.T) *service {
 	t.Helper()
 	h := &hooks{}
-	st, err := store.New(testdb.Pool(t, testdb.App), store.Config{Hooks: h})
+	st, err := store.New(testdb.Pool(t, testdb.App), store.Config{Strategy: store.Strategy(os.Getenv("BAHI_CONCURRENCY_STRATEGY")), Hooks: h})
 	if err != nil {
 		t.Fatal(err)
 	}

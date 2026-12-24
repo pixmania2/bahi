@@ -35,8 +35,10 @@ func (b books) mustReserve(debit, credit string, amount int) entryResponse {
 // act calls /commit, /void or /reverse.
 func (b books) act(key, id, action, body string) *http.Response {
 	b.t.Helper()
-	return do(b.t, b.srv, http.MethodPost, "/v1/entries/"+id+"/"+action, body, map[string]string{
-		"Authorization": "Bearer " + b.tenant.String() + "/" + b.scopes, "Idempotency-Key": key,
+	return resend(func() *http.Response {
+		return do(b.t, b.srv, http.MethodPost, "/v1/entries/"+id+"/"+action, body, map[string]string{
+			"Authorization": "Bearer " + b.tenant.String() + "/" + b.scopes, "Idempotency-Key": key,
+		})
 	})
 }
 

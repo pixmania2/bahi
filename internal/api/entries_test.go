@@ -76,13 +76,26 @@ func (b books) transfer(debit, credit string, amount int) string {
 	return b.body("", line(debit, "debit", amount), line(credit, "credit", amount))
 }
 
+// resend sends a request as a client would (spec W5-01, R9): after 503
+// retry-exhausted it sends it again with the same key, up to 5 times. That
+// answer only comes from the serializable strategy, or after a lock timeout.
+func resend(send func() *http.Response) *http.Response {
+	for try := 0; ; try++ {
+		resp := send()
+		if resp.StatusCode != http.StatusServiceUnavailable || try == 5 {
+			return resp
+		}
+		_ = resp.Body.Close()
+	}
+}
+
 func (b books) post(key, body string, traceparent ...string) *http.Response {
 	b.t.Helper()
 	h := map[string]string{"Authorization": "Bearer " + b.tenant.String() + "/" + b.scopes, "Idempotency-Key": key}
 	for _, v := range traceparent {
 		h["traceparent"] = v
 	}
-	return do(b.t, b.srv, http.MethodPost, "/v1/entries", body, h)
+	return resend(func() *http.Response { return do(b.t, b.srv, http.MethodPost, "/v1/entries", body, h) })
 }
 
 func (b books) mustPost(key, body string) entryResponse {
@@ -458,6 +471,7 @@ func TestUnstoredOutcomes(t *testing.T) {
 		retryAfter string
 	}{
 		{store.ErrLockTimeout, problem.RetryExhausted, "1"},
+		{store.ErrRetriesExhausted, problem.RetryExhausted, "1"},
 		{store.ErrKeyInProgress, problem.IdempotencyKeyInProgress, ""},
 		{store.ErrKeyReused, problem.IdempotencyKeyReused, ""},
 		{errors.New("boom"), problem.Internal, ""},

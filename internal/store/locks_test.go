@@ -23,13 +23,13 @@ var balanceWrite = regexp.MustCompile(
 	"(?is)\\bupdate\\s+(only\\s+)?(public\\.)?account_balances\\b" +
 		"|\\baccount_balances\\b[^;`]*\\bfor\\s+(no\\s+key\\s+update|update|share|key\\s+share)\\b")
 
-// balanceCall matches a call of a generated query that does so, or that
-// takes the ledger lock.
-var balanceCall = regexp.MustCompile(`\.(LockBalances|UpdateBalances|LockLedgerShared|LockLedgerExclusive)\(`)
+// balanceCall matches a call of a generated query that does so, that reads
+// the rows for an update, or that takes the ledger lock.
+var balanceCall = regexp.MustCompile(`\.(LockBalances|ReadBalances|UpdateBalances?|LockLedgerShared|LockLedgerExclusive|CheckNoNewClose|RaiseCloses)\(`)
 
 // W3-01 definition of done: only locks.go locks or updates balance rows. The
-// SQL lives in queries/locks.sql, sqlc turns it into db/locks.sql.go, and only
-// locks.go calls that. Like TestOnlyInTenantTxUsesThePool this is a text
+// SQL lives in queries/locks.sql, sqlc turns it into db/locks.sql.go and
+// db/batch.go, and only locks.go calls those. Like TestOnlyInTenantTxUsesThePool this is a text
 // search: a tripwire, not a proof.
 func TestOnlyLocksTouchesBalances(t *testing.T) {
 	root, err := filepath.Abs("../..")
@@ -69,7 +69,7 @@ func TestOnlyLocksTouchesBalances(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Equality also proves that the patterns still find the real statements.
-	if want := []string{"internal/store/db/locks.sql.go", "internal/store/queries/locks.sql"}; !slices.Equal(writes, want) {
+	if want := []string{"internal/store/db/batch.go", "internal/store/db/locks.sql.go", "internal/store/queries/locks.sql"}; !slices.Equal(writes, want) {
 		t.Errorf("files that update or lock account_balances: %q, want %q", writes, want)
 	}
 	if want := []string{"internal/store/locks.go", "internal/store/strategy_racy.go"}; !slices.Equal(calls, want) {

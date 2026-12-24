@@ -90,6 +90,7 @@ type env struct {
 	t      *testing.T
 	urls   map[testdb.Role]string // the database's connection strings
 	pool   *pgxpool.Pool          // bahi_app, one connection per worker (R2)
+	store  *store.Store
 	srv    *httptest.Server
 	client *http.Client
 	tenant uuid.UUID
@@ -110,19 +111,25 @@ type env struct {
 	deadlocksBefore int64
 }
 
-// newEnv starts a scenario in the shared database.
+// newEnv starts a scenario in the shared database, with the strategy that
+// BAHI_CONCURRENCY_STRATEGY names (lock if it is not set).
 func newEnv(t *testing.T, conns int) *env {
+	t.Helper()
+	return newEnvWith(t, conns, store.Strategy(os.Getenv("BAHI_CONCURRENCY_STRATEGY")))
+}
+
+func newEnvWith(t *testing.T, conns int, strategy store.Strategy) *env {
 	t.Helper()
 	urls := map[testdb.Role]string{}
 	for _, r := range append(slices.Clone(testdb.Roles), testdb.Superuser) {
 		urls[r] = testdb.URL(t, r)
 	}
-	return newEnvIn(t, urls, conns)
+	return newEnvIn(t, urls, conns, strategy)
 }
 
 // newEnvIn starts a scenario in the database of urls, with a pool of conns
-// connections to it.
-func newEnvIn(t *testing.T, urls map[testdb.Role]string, conns int) *env {
+// connections to it, and the given strategy.
+func newEnvIn(t *testing.T, urls map[testdb.Role]string, conns int, strategy store.Strategy) *env {
 	t.Helper()
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -138,7 +145,7 @@ func newEnvIn(t *testing.T, urls map[testdb.Role]string, conns int) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.New(pool, store.Config{})
+	st, err := store.New(pool, store.Config{Strategy: strategy})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +156,7 @@ func newEnvIn(t *testing.T, urls map[testdb.Role]string, conns int) *env {
 		Routes: api.Routes(st, log),
 	}))
 	e := &env{
-		t: t, urls: urls, pool: pool, srv: srv, inr: "INR",
+		t: t, urls: urls, pool: pool, store: st, srv: srv, inr: "INR",
 		client: &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: conns + 4}},
 		tally:  map[string]int{}, created: map[string]bool{},
 	}
@@ -484,8 +491,8 @@ func (e *env) report() {
 	for _, k := range slices.Sorted(maps.Keys(e.tally)) {
 		lines = append(lines, fmt.Sprintf("  %-50s %d", k, e.tally[k]))
 	}
-	e.t.Logf("seed %d, %d entries, %d closes, %d retries after 503\n%s",
-		seed(), len(e.created), e.closes, e.retries.Load(), strings.Join(lines, "\n"))
+	e.t.Logf("seed %d, %d entries, %d closes, %d retries after 503, %+v\n%s",
+		seed(), len(e.created), e.closes, e.retries.Load(), e.store.Stats(), strings.Join(lines, "\n"))
 }
 
 // book is what the workers expect the posted totals to be, from the entries

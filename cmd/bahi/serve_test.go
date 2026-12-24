@@ -142,9 +142,10 @@ func TestServeReadyzWithoutDatabase(t *testing.T) {
 
 func TestServeConfigErrors(t *testing.T) {
 	cases := map[string]map[string]string{
-		"no database URL": {envKeyPepper: testPepper},
-		"short pepper":    {envAppDatabaseURL: "postgres://u@localhost/db", envKeyPepper: "short"},
-		"bad address":     {envAppDatabaseURL: "postgres://u@localhost/db", envKeyPepper: testPepper, envHTTPAddr: "not an address"},
+		"no database URL":  {envKeyPepper: testPepper},
+		"short pepper":     {envAppDatabaseURL: "postgres://u@localhost/db", envKeyPepper: "short"},
+		"unknown strategy": {envAppDatabaseURL: "postgres://u@localhost/db", envKeyPepper: testPepper, envStrategy: "optimistic"},
+		"bad address":      {envAppDatabaseURL: "postgres://u@localhost/db", envKeyPepper: testPepper, envHTTPAddr: "not an address"},
 	}
 	for name, env := range cases {
 		t.Run(name, func(t *testing.T) {

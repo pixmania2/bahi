@@ -11,6 +11,21 @@ import (
 	"github.com/google/uuid"
 )
 
+const checkNoNewClose = `-- name: CheckNoNewClose :exec
+SELECT closes FROM ledgers WHERE id = $1 FOR SHARE
+`
+
+// CheckNoNewClose locks the ledger row in shared mode. It is only for
+// SERIALIZABLE transactions, and must follow LockLedgerShared. If a close
+// changed the row (RaiseCloses) after this transaction's snapshot was taken,
+// PostgreSQL answers with a serialization failure (40001), because the
+// snapshot shows an old watermark. Otherwise it never waits: a close cannot
+// hold the row while this transaction has the ledger's advisory lock.
+func (q *Queries) CheckNoNewClose(ctx context.Context, ledgerID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, checkNoNewClose, ledgerID)
+	return err
+}
+
 const lockBalances = `-- name: LockBalances :many
 SELECT account_id, tenant_id, debits_posted, credits_posted, debits_pending, credits_pending, limit_debits, limit_credits, closed, version FROM account_balances
 WHERE account_id = ANY($1::uuid[])
@@ -105,6 +120,55 @@ func (q *Queries) LockLedgerShared(ctx context.Context, arg LockLedgerSharedPara
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const raiseCloses = `-- name: RaiseCloses :exec
+UPDATE ledgers SET closes = closes + 1 WHERE id = $1
+`
+
+// RaiseCloses is the other half: every close runs it, whatever its strategy,
+// after LockLedgerExclusive.
+func (q *Queries) RaiseCloses(ctx context.Context, ledgerID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, raiseCloses, ledgerID)
+	return err
+}
+
+const readBalances = `-- name: ReadBalances :many
+SELECT account_id, tenant_id, debits_posted, credits_posted, debits_pending, credits_pending, limit_debits, limit_credits, closed, version FROM account_balances
+WHERE account_id = ANY($1::uuid[])
+ORDER BY account_id
+`
+
+// ReadBalances is LockBalances without the locks, for SERIALIZABLE.
+func (q *Queries) ReadBalances(ctx context.Context, accountIds []uuid.UUID) ([]AccountBalance, error) {
+	rows, err := q.db.Query(ctx, readBalances, accountIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AccountBalance
+	for rows.Next() {
+		var i AccountBalance
+		if err := rows.Scan(
+			&i.AccountID,
+			&i.TenantID,
+			&i.DebitsPosted,
+			&i.CreditsPosted,
+			&i.DebitsPending,
+			&i.CreditsPending,
+			&i.LimitDebits,
+			&i.LimitCredits,
+			&i.Closed,
+			&i.Version,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const updateBalances = `-- name: UpdateBalances :many

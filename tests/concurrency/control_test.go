@@ -18,13 +18,12 @@ import (
 //
 //	go test -tags racetest -race ./tests/concurrency -run Control
 //
-// t.Cleanup(store.UseBroken(...)) comes first in each test, so it runs last,
-// after every server of the test has stopped.
+// Each names its broken strategy itself, so BAHI_CONCURRENCY_STRATEGY does
+// not matter here.
 
 // K3, K4: the racy store, in a database without the limit CHECK constraints,
 // overdraws a wallet of 100 in at least 9 of 10 rounds.
 func TestControlRacyStoreOverdraws(t *testing.T) {
-	t.Cleanup(store.UseBroken(store.Racy))
 	urls := testdb.NewDatabase(t, "bahi_racy")
 	conn, err := pgxpool.New(context.Background(), urls[testdb.Superuser])
 	if err != nil {
@@ -40,7 +39,7 @@ func TestControlRacyStoreOverdraws(t *testing.T) {
 
 	overdrawn := 0
 	for round := range 10 {
-		e := newEnvIn(t, urls, *workers)
+		e := newEnvIn(t, urls, *workers, store.Racy)
 		e.lenient = true
 		got := hotRound(e, round, 100)
 		e.stop()
@@ -65,10 +64,9 @@ func TestControlRacyStoreOverdraws(t *testing.T) {
 // K5: with the constraints in place the racy store lets exactly the funded
 // amount through, and only a refusal without the account shows the bug.
 func TestControlRacyStoreWithConstraints(t *testing.T) {
-	t.Cleanup(store.UseBroken(store.Racy))
 	unnamed := 0
 	for round := range 3 {
-		e := newEnv(t, *workers)
+		e := newEnvWith(t, *workers, store.Racy)
 		e.lenient = true
 		got := hotRound(e, round, 100)
 		e.stop()
@@ -90,8 +88,7 @@ func TestControlRacyStoreWithConstraints(t *testing.T) {
 
 // K6: a store that locks rows in random order deadlocks in scenario 3.
 func TestControlLockOrderDeadlocks(t *testing.T) {
-	t.Cleanup(store.UseBroken(store.RandomOrder))
-	e := newEnv(t, *workers)
+	e := newEnvWith(t, *workers, store.RandomOrder)
 	e.lenient = true
 	opposedPairs(e)
 	n := e.newDeadlocks()

@@ -7,7 +7,8 @@ import "context"
 // nil, and then the only cost is one nil check at each point.
 //
 // Both methods run on the goroutine of the request, which waits for them.
-// They run only when an attempt does the work, not for a replay.
+// They run only when an attempt does the work, not for a replay. BeforeCommit
+// runs again if the Serializable strategy runs the mutation again.
 type Hooks interface {
 	// BeforeCommit runs when the entry, its event and the stored response are
 	// written, and the next thing sent to the database is COMMIT. backendPID

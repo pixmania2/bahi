@@ -30,7 +30,7 @@ var privilegeMatrix = map[testdb.Role][]string{
 		"entries: SELECT INSERT",
 		"entry_lines: SELECT INSERT",
 		"idempotency_keys: SELECT INSERT UPDATE",
-		"ledgers: SELECT INSERT",
+		"ledgers: SELECT INSERT UPDATE(closes)",
 		"outbox: INSERT",
 		"period_closes: SELECT INSERT",
 		"tenants: SELECT",

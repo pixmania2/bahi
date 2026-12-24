@@ -50,8 +50,8 @@ func (h *handlers) writeOutcome(w http.ResponseWriter, r *http.Request, op strin
 			"Another request with this Idempotency-Key is being processed. Retry later with the same key.", nil)
 	case isNotFound(err):
 		problem.Write(w, r, problem.NotFound, notFoundDetail, nil)
-	case errors.Is(err, store.ErrLockTimeout):
-		h.log.WarnContext(r.Context(), "timed out waiting for a lock", slog.String("op", op), slog.String("error", err.Error()))
+	case errors.Is(err, store.ErrLockTimeout), errors.Is(err, store.ErrRetriesExhausted):
+		h.log.WarnContext(r.Context(), "gave up on a busy ledger", slog.String("op", op), slog.String("error", err.Error()))
 		w.Header().Set("Retry-After", "1")
 		problem.Write(w, r, problem.RetryExhausted, "The ledger is busy. Nothing was stored. Retry with the same Idempotency-Key.", nil)
 	case err != nil:

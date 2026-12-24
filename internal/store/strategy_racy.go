@@ -20,33 +20,23 @@ import (
 // sees what they break. Only a build with the racetest tag contains them
 // (K1); TestBrokenStrategiesNeedTheTag checks the tag line above.
 
-// Broken names a deliberately broken strategy.
-type Broken int
-
 const (
 	// Racy reads the balance rows without a lock, skips the version check
 	// and updates the rows one at a time in ascending account id (K2). Two
 	// postings can then both pass a limit that only one of them fits.
-	Racy Broken = iota + 1
+	Racy Strategy = "racy"
 	// RandomOrder locks the rows one at a time in random order (K6). Two
 	// postings that share two accounts can then deadlock.
-	RandomOrder
+	RandomOrder Strategy = "random-order"
 )
 
-// UseBroken makes every Store in this process use b, until restore is
-// called. Call it before any request runs, and restore after the last one
-// has ended: the swap itself is not safe for concurrent use.
-func UseBroken(b Broken) (restore func()) {
-	saved := balanceRows
-	switch b {
-	case Racy:
-		balanceRows = balanceStrategy{lock: readUnlocked, update: updateOneByOne}
-	case RandomOrder:
-		balanceRows = balanceStrategy{lock: lockInRandomOrder, update: updateBalances}
-	default:
-		panic("store: unknown broken strategy")
-	}
-	return func() { balanceRows = saved }
+// Apart from the balance rows, both are LockFirst. init runs once, before main
+// or any test.
+func init() {
+	racy, random := strategies[LockFirst], strategies[LockFirst]
+	racy.readBalances, racy.moveBalances = readUnlocked, updateOneByOne
+	random.readBalances = lockInRandomOrder
+	strategies[Racy], strategies[RandomOrder] = racy, random
 }
 
 // readUnlocked reads the rows with a plain SELECT. Another posting can change

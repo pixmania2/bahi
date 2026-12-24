@@ -106,7 +106,7 @@ func (q *Queries) GetBalance(ctx context.Context, accountID uuid.UUID) (AccountB
 }
 
 const getLedger = `-- name: GetLedger :one
-SELECT id, tenant_id, name, created_at FROM ledgers WHERE id = $1
+SELECT id, tenant_id, name, created_at, closes FROM ledgers WHERE id = $1
 `
 
 func (q *Queries) GetLedger(ctx context.Context, id uuid.UUID) (Ledger, error) {
@@ -117,12 +117,13 @@ func (q *Queries) GetLedger(ctx context.Context, id uuid.UUID) (Ledger, error) {
 		&i.TenantID,
 		&i.Name,
 		&i.CreatedAt,
+		&i.Closes,
 	)
 	return i, err
 }
 
 const getLedgerWithClose = `-- name: GetLedgerWithClose :one
-SELECT ledgers.id, ledgers.tenant_id, ledgers.name, ledgers.created_at,
+SELECT ledgers.id, ledgers.tenant_id, ledgers.name, ledgers.created_at, ledgers.closes,
        (SELECT max(closed_through) FROM period_closes WHERE ledger_id = ledgers.id)::date AS closed_through
 FROM ledgers
 WHERE id = $1
@@ -143,6 +144,7 @@ func (q *Queries) GetLedgerWithClose(ctx context.Context, id uuid.UUID) (GetLedg
 		&i.Ledger.TenantID,
 		&i.Ledger.Name,
 		&i.Ledger.CreatedAt,
+		&i.Ledger.Closes,
 		&i.ClosedThrough,
 	)
 	return i, err
@@ -357,7 +359,7 @@ func (q *Queries) InsertAssetIfAbsent(ctx context.Context, arg InsertAssetIfAbse
 const insertLedger = `-- name: InsertLedger :one
 INSERT INTO ledgers (id, tenant_id, name)
 VALUES ($1, (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid), $2)
-RETURNING id, tenant_id, name, created_at
+RETURNING id, tenant_id, name, created_at, closes
 `
 
 type InsertLedgerParams struct {
@@ -373,6 +375,7 @@ func (q *Queries) InsertLedger(ctx context.Context, arg InsertLedgerParams) (Led
 		&i.TenantID,
 		&i.Name,
 		&i.CreatedAt,
+		&i.Closes,
 	)
 	return i, err
 }

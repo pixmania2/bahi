@@ -29,10 +29,10 @@ func (p poster) mustReserve(key string, debit, credit uuid.UUID, amount int64) u
 func (p poster) resolve(key string, kind ledger.Kind, pending uuid.UUID) (Response, error) {
 	in := ResolveInput{Pending: pending, CreatedBy: "test"}
 	if kind == ledger.KindVoid {
-		return p.s.VoidEntry(context.Background(), p.idem(key), in, plain)
+		return resend(func() (Response, error) { return p.s.VoidEntry(context.Background(), p.idem(key), in, plain) })
 	}
 	in.EffectiveDate, _ = ledger.ParseDate(testDate)
-	return p.s.CommitEntry(context.Background(), p.idem(key), in, plain)
+	return resend(func() (Response, error) { return p.s.CommitEntry(context.Background(), p.idem(key), in, plain) })
 }
 
 func (p poster) startResolve(key string, kind ledger.Kind, pending uuid.UUID) <-chan result {
@@ -99,10 +99,7 @@ func TestResolveWaitsForClose(t *testing.T) {
 	tx, commit := p.holdTx(`select pg_advisory_xact_lock($1::integer, $2::integer)`, ledgerLockClass, ledgerLockKey(p.ledger))
 	committing, voiding := p.startResolve("commit", ledger.KindCommit, a), p.startResolve("void", ledger.KindVoid, b)
 	waitBlocked(t, 2)
-	if _, err := tx.Exec(context.Background(), `insert into period_closes (tenant_id, ledger_id, closed_through, closed_at, closed_by)
-		values ($1, $2, $3::text::date, clock_timestamp(), 'test')`, p.tenant, p.ledger, testDate); err != nil {
-		t.Fatal(err)
-	}
+	p.plantClose(tx)
 	released := query[time.Time](t, `select clock_timestamp()`)
 	commit()
 	if r := <-committing; r.err != nil || r.resp.Status != 409 {

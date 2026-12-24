@@ -186,6 +186,7 @@ All tables carry `tenant_id` and an RLS policy unless stated (ADR-0010).
 tenants        (id uuid pk, name text unique, created_at timestamptz)
 
 ledgers        (id uuid pk, tenant_id, name text, created_at,
+                closes bigint not null default 0,                       -- raised by every close (W5-04)
                 unique (tenant_id, name), unique (tenant_id, id))
 
 assets         (tenant_id, code text, kind text check (kind in ('currency','security')),
@@ -220,8 +221,9 @@ Points that matter:
 - **An account holds exactly one asset.** A line's asset is the account's asset; it is copied onto the line
   so the per-asset balance check never needs a join.
 - **Static and mutable account state are split.** `accounts` is insert-only for the application role.
-  `account_balances` is the only ledger table the application may update, it is narrow, and it is the row
-  that gets locked on every posting (ADR-0002).
+  `account_balances` is narrow, and it is the row that gets locked on every posting (ADR-0002). Besides it,
+  the application may update only `ledgers.closes`, which lets a SERIALIZABLE posting notice a close
+  (`docs/specs/W5-04-serializable-strategy.md`).
 - **Flags are immutable** after creation: `DEBITS_MUST_NOT_EXCEED_CREDITS`, `CREDITS_MUST_NOT_EXCEED_DEBITS`,
   `SYSTEM_ONLY`. The two limit flags are copied to `account_balances` so that a `CHECK` constraint can
   enforce them. The check counts pending amounts on the limited side, so a reservation cannot be overdrawn
@@ -623,7 +625,7 @@ migrations; an attacker with a stolen API credential; a bug in Bahi itself.
 | Role | Used by | Privileges | RLS |
 |------|---------|------------|-----|
 | `bahi_owner` | Migrations only | Owns all objects | Tables use `FORCE ROW LEVEL SECURITY`, so even the owner is filtered |
-| `bahi_app` | `bahi serve` | `SELECT, INSERT` on ledger tables; `UPDATE` on `account_balances` only; `INSERT` on `outbox`; full DML on recon tables and `idempotency_keys` (no `DELETE`) | Subject to RLS |
+| `bahi_app` | `bahi serve` | `SELECT, INSERT` on ledger tables; `UPDATE` only on `account_balances` and the column `ledgers.closes`; `INSERT` on `outbox`; full DML on recon tables and `idempotency_keys` (no `DELETE`) | Subject to RLS |
 | `bahi_relay` | `bahi relay` | `SELECT, UPDATE (published_at), DELETE` on `outbox`; nothing else | `outbox` has no RLS |
 | `bahi_maint` | Purge job | `SELECT, DELETE` on `idempotency_keys`; nothing else | `BYPASSRLS`, which is safe only because the grant is one table |
 | `bahi_verify` | `bahi verify` | `SELECT` everywhere | `BYPASSRLS`; read-only |

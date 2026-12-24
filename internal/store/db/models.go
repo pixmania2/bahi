@@ -101,6 +101,7 @@ type Ledger struct {
 	TenantID  uuid.UUID
 	Name      string
 	CreatedAt time.Time
+	Closes    int64
 }
 
 type Outbox struct {
