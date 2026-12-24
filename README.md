@@ -3,6 +3,47 @@
 
 Double-entry ledger service with bank reconciliation, in Go on PostgreSQL 16. Design: [`docs/design.md`](docs/design.md).
 
+## Quick start
+
+You need Go, Docker and `psql`. Clone this repository and [`money-stack-platform`](https://github.com/pixmania2/money-stack-platform)
+next to each other, then run in `bahi`:
+
+```bash
+make up        # PostgreSQL 16 in Docker, on port 5433
+make migrate   # database roles and tables
+make demo      # an invented business, from an empty tenant to a verified ledger
+```
+
+`make demo` starts its own server on a free port and does everything through the public HTTP API, except creating the tenant and
+key and running `bahi verify`. Each run uses a new tenant. It stops with exit code 1 at the first answer that is not the
+expected one. Part of its output:
+
+```text
+Trading, January to March 2026 (42 entries)
+  201  POST /v1/entries                  2026-01-05  SAL-001      Sale to Customer A              35,778.00
+  201  POST /v1/entries                  2026-01-05  SAL-001-COST Cost of SAL-001                 21,224.40
+  ...
+
+Customer wallet: reserve, commit, void
+  201  POST /v1/entries                  2026-03-29  WAL-002      Reserve for a bill               2,000.00
+  200  GET  /v1/accounts/{id}/balance    wallet balance 5,000.00, available 3,000.00
+  409  POST /v1/entries                  2026-03-29  WAL-003      Spend from the wallet            3,500.00  [limit-exceeded]
+  ...
+
+The same request again, with the same Idempotency-Key
+  201  POST /v1/entries                  2026-01-05  SAL-001      Sale to Customer A              35,778.00  [Idempotent-Replayed: true]
+
+Close January
+  201  POST /v1/ledgers/{id}/close       closed through 2026-01-31
+  409  POST /v1/entries                  2026-01-31  JRN-001      Cash deposited, entered late     1,000.00  [period-closed]
+  ...
+
+bahi verify (this tenant)
+  ok     1  Balanced entries
+  ...
+  clean: 11 checks on 48 entries
+```
+
 ## Build
 
 1. Install Go (any recent version; the pinned toolchain in `go.mod` downloads itself) and Docker.
