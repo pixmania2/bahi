@@ -24,8 +24,9 @@ import (
 // Environment variables read by `bahi serve` (BAHI_KEY_PEPPER is shared
 // with `bahi admin`).
 const (
-	envHTTPAddr       = "BAHI_HTTP_ADDR"        // listen address; default defaultHTTPAddr
-	envAppDatabaseURL = "BAHI_APP_DATABASE_URL" // connection as bahi_app (RLS applies)
+	envHTTPAddr       = "BAHI_HTTP_ADDR"            // listen address; default defaultHTTPAddr
+	envAppDatabaseURL = "BAHI_APP_DATABASE_URL"     // connection as bahi_app (RLS applies)
+	envStrategy       = "BAHI_CONCURRENCY_STRATEGY" // lock (default) or serializable
 )
 
 // defaultHTTPAddr matches the contract's local server URL
@@ -51,8 +52,8 @@ func runServe(args []string, getenv func(string) string, _, stderr io.Writer) in
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(stderr, "Usage: bahi serve")
-		_, _ = fmt.Fprintf(stderr, "Environment: %s (required), %s (required), %s (default %s).\n",
-			envAppDatabaseURL, envKeyPepper, envHTTPAddr, defaultHTTPAddr)
+		_, _ = fmt.Fprintf(stderr, "Environment: %s (required), %s (required), %s (default %s), %s (lock or serializable, default lock).\n",
+			envAppDatabaseURL, envKeyPepper, envHTTPAddr, defaultHTTPAddr, envStrategy)
 	}
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -106,7 +107,7 @@ func serve(ctx context.Context, getenv func(string) string, stderr io.Writer, on
 	}
 	defer pool.Close()
 
-	st, err := store.New(pool, store.Config{})
+	st, err := store.New(pool, store.Config{Strategy: store.Strategy(getenv(envStrategy))})
 	if err != nil {
 		log.Error("store", slog.String("error", err.Error()))
 		return exitError
