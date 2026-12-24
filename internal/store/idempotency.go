@@ -112,12 +112,18 @@ func (s *Store) mutate(ctx context.Context, m Idempotency, failure Failure,
 			}
 		}
 		out, err = complete(ctx, db.New(tx), m, token, resp, entryID) // P9
+		if err == nil && s.cfg.Hooks != nil {
+			s.cfg.Hooks.BeforeCommit(ctx, tx.Conn().PgConn().PID())
+		}
 		return err
 	})
 	if err != nil {
 		return Response{}, timeoutOr(err)
 	}
 	finished = true
+	if s.cfg.Hooks != nil {
+		s.cfg.Hooks.AfterCommit(ctx)
+	}
 	return out, nil
 }
 
