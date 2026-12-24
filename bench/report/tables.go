@@ -242,10 +242,12 @@ func writeSettings(b *strings.Builder, prefix string, settings map[string]any) {
 				items = append(items, fmt.Sprint(x))
 			}
 			fmt.Fprintf(b, "| %s | %s |\n", escape(prefix+k), escape(strings.Join(items, ", ")))
-		case nil:
-			fmt.Fprintf(b, "| %s | not recorded |\n", escape(prefix+k))
 		default:
-			fmt.Fprintf(b, "| %s | %s |\n", escape(prefix+k), escape(fmt.Sprint(v)))
+			text := "not recorded"
+			if v != nil && v != "" {
+				text = escape(fmt.Sprint(v))
+			}
+			fmt.Fprintf(b, "| %s | %s |\n", escape(prefix+k), text)
 		}
 	}
 }

@@ -46,7 +46,7 @@ func benchmark(t *testing.T, rows []string) string {
 	t.Helper()
 	dir := t.TempDir()
 	write(t, dir, "summary.csv", header+strings.Join(rows, ""))
-	write(t, dir, "environment.json", `{"postgres": {"version": "16.4", "shared_buffers": "128MB"}, "ram_bytes": 16000000000, "cpu": "Test | CPU"}`)
+	write(t, dir, "environment.json", `{"postgres": {"version": "16.4", "shared_buffers": "128MB"}, "ram_bytes": 16000000000, "cpu": "Test | CPU", "wsl": ""}`)
 	return dir
 }
 
@@ -112,7 +112,7 @@ func TestCompleteMatrix(t *testing.T) {
 		"| W2 | 16 | lock | 1.50 | 2.50 | 1.25 | 0.50 | 3 of 3 |",
 		"| W2 | 16 | serializable | – | 2.50 | 1.25 | 0.50 | 3 of 3 |",
 		"| W1 | 1 | lock | open | with | 2 | 700 | 2,000 | 4.00 | 40.0 | 400 | 600 | 0% | 240 serialization, 0 deadlock | 0 | ok |",
-		"| postgres.shared_buffers | 128MB |", "| ram_bytes | 16000000000 |", `| cpu | Test \| CPU |`)
+		"| postgres.shared_buffers | 128MB |", "| ram_bytes | 16000000000 |", `| cpu | Test \| CPU |`, "| wsl | not recorded |")
 	if strings.Contains(report, "not run**") {
 		t.Error("a complete matrix has a cell that is not run")
 	}
