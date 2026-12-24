@@ -1,6 +1,7 @@
 # Spec W5-04: SERIALIZABLE with retry
 
-- **Status:** Proposed. Drafted by Claude (handbook D15). Q1 to Q3 are open.
+- **Status:** Approved by the owner on 2026-12-24, by merging PR 61. Drafted by Claude (handbook D15). Q1 to Q3 are
+  decided as recommended: option A, 10 attempts, option A.
 - **Implements:** ADR-0001, comparison strategy C, for the benchmark (W6-03). The default stays lock first.
 - **Changes no invariant.** Invariant 7 needs an extra step under this strategy (section 2).
 - **Based on:** the steps P0 to P10 of `W3-01-posting-steps.md` and the scenarios of `W5-01-concurrency-scenarios.md`.
@@ -43,13 +44,13 @@ In the prototype this answered `201`, and `verify` reported a violation of invar
 object, because the result equals running the posting before the close. Lock first has no such gap: each of its statements sees
 the latest committed data. Scenario 6 passed with the gap in place, so it needs a test of its own (A2).
 
-## 3. Open questions
+## 3. Decided questions
 
 ### Q1. How does a posting notice that its view is older than the last close?
 
 | Option | For | Against |
 |--------|-----|---------|
-| **A. A close counter on the ledger row (recommended).** New column `ledgers.closes`. Every close raises it, under both strategies. A serializable posting locks the ledger row with `FOR SHARE`; if a close changed the row since the posting's view began, PostgreSQL answers `40001` and the posting runs again | PostgreSQL does the check. Postings do not wait for each other. In the prototype the case above answered `409 period-closed` | A migration. The app role gets `UPDATE` on this one column of `ledgers`, which it can only insert into today. One more statement per posting |
+| **A. A close counter on the ledger row (chosen).** New column `ledgers.closes`. Every close raises it, under both strategies. A serializable posting locks the ledger row with `FOR SHARE`; if a close changed the row since the posting's view began, PostgreSQL answers `40001` and the posting runs again | PostgreSQL does the check. Postings do not wait for each other. In the prototype the case above answered `409 period-closed` | A migration. The app role gets `UPDATE` on this one column of `ledgers`, which it can only insert into today. One more statement per posting |
 | **B. Take the ledger lock before the transaction starts,** as a session lock | No migration | A session lock outlives its transaction, so a missed unlock blocks closes until the connection ends. Commit and reversal must first look up their ledger. More round trips, which slows only this side of the benchmark |
 
 ### Q2. How many attempts before `503 retry-exhausted`?
@@ -61,7 +62,7 @@ request up to 5 more times (W5-01, R9), and the scenario fails if all six are re
 |----------------------|-------------|---------------|---------|
 | 5, up to 10 ms | gave up 1,004 times, **fails** | 1,486, **fails** | 30, passes |
 | 5, up to 40 ms | 810, **fails** | 730, **fails** | 21, passes |
-| **10, up to 40 ms (recommended)** | 53, passes | 69, passes | 0, passes |
+| **10, up to 40 ms (chosen)** | 53, passes | 69, passes | 0, passes |
 
 The wait before each new attempt is random, between zero and a limit that doubles each time up to 500 ms. With 10 attempts all
 six scenarios passed. The cost is latency: a request that uses all its attempts waits about 1.5 s on average before its `503`.
@@ -72,7 +73,7 @@ With 256 workers and 10 attempts, the hot account gave up 1,276 times and failed
 
 | Option | For | Against |
 |--------|-----|---------|
-| **A. 64 workers for 2 minutes (recommended)** | Tests correctness for longer without turning a known slowdown into a red build. The benchmark also stops at 64 clients | 256 workers are never tested under this strategy |
+| **A. 64 workers for 2 minutes (chosen)** | Tests correctness for longer without turning a known slowdown into a red build. The benchmark also stops at 64 clients | 256 workers are never tested under this strategy |
 | **B. 256 workers, and R9 allows any number of repeats** | Same load for both strategies | A request that never gets through no longer fails the run |
 
 ## 4. Tests
