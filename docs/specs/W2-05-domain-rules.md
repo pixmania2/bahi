@@ -130,6 +130,10 @@ the watermark is never later than today.
 **E8. Create accounts:** E2 steps 1 to 4, then `not-found` (ledger), `validation-failed` (asset not registered),
 `duplicate-code`. The key is required, but E2 step 6 does not apply (invariant 6 covers entries and closes only).
 
+**E9. Accounts with `SYSTEM_ONLY`:** `forbidden` can also come later than E2 step 3, once the accounts are known: in E3
+after step 2, and in E4, E5 and E6 right after `not-found`. Like the other `403`, it is not stored
+(`M2-13-system-only.md`).
+
 ## Questions for the owner
 
 | # | Question | Proposal |

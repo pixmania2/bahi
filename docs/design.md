@@ -425,7 +425,7 @@ machine-readable specifics. Rule for status codes: **422** when the request can 
 | `validation-failed` | 400 | Malformed JSON, missing field, wrong type, non-integer amount | `errors[]` (pointer, reason) |
 | `idempotency-key-missing` | 400 | Mutation without the header | |
 | `unauthenticated` | 401 | No or invalid credentials | |
-| `forbidden` | 403 | Principal lacks the scope (e.g. `SYSTEM_ONLY` account) | |
+| `forbidden` | 403 | Principal lacks the scope of the operation, or `ledger:system` for a `SYSTEM_ONLY` account (`docs/specs/M2-13-system-only.md`) | `account_id`, `line_no` (`SYSTEM_ONLY` only) |
 | `not-found` | 404 | Unknown id, **or an id that belongs to another tenant** | |
 | `unbalanced-entry` | 422 | Debits and credits differ for an asset | `asset`, `debits_minor`, `credits_minor` |
 | `invalid-entry` | 422 | Fewer than two lines, too many lines, amounts that take a sum or an account total past `int64` | |
