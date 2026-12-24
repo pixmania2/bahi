@@ -23,6 +23,7 @@ type ResolveInput struct {
 	Description   string
 	CreatedBy     string // the principal's subject
 	Traceparent   string // of the request; "" if it had none
+	MaySystem     bool   // the principal may move SYSTEM_ONLY accounts
 }
 
 // CommitEntry turns the reservation of a pending entry into posted value.
@@ -58,6 +59,9 @@ func resolve(ctx context.Context, q *db.Queries, st strategy, tenant uuid.UUID, 
 	// is resolved can change, and that is read again below.
 	pending, err := loadEntry(ctx, q, in.Pending)
 	if err != nil {
+		return Entry{}, err
+	}
+	if err := pending.checkMayMove(in.MaySystem); err != nil { // spec M2-13
 		return Entry{}, err
 	}
 	if pending.Kind != ledger.KindPending { // C1
