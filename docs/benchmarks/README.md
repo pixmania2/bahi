@@ -69,10 +69,20 @@ Columns of `summary.csv`. All numbers are of the measured window, and an empty f
 | `error_rate`, `exhausted` | `503 retry-exhausted`: share of the answers, and count |
 | `retries` | Transactions that ran again inside the service, by reason. Accurate to about one second at the edges of the window |
 | `verify` | Exit code of `bahi verify`: 0 clean, 2 violations, 1 it could not check |
-| `status`, `reason` | `failed` if `verify` is not 0, or if any request got another answer than `201` or `503` |
-| `dropped` | Open mode: requests that were due while all 256 k6 users were waiting. If it is not 0, the latency is too low |
+| `status`, `reason` | `failed` if `verify` is not 0, if any request got another answer than `201` or `503`, or if the clock was wrong |
+| `dropped` | Open mode: requests that were due while all 256 k6 users were waiting. If it is not 0, the latency is too low. At most what k6 itself counted; the raw count, warm-up included, is `dropped_iterations` in the run file |
 | `lock_wait_mean_ms` | Mean time to lock the balance rows. Empty for `serializable`, which waits in its `UPDATE` instead, so the two cannot be compared |
 | `cpu_postgres`, `cpu_bahi`, `cpu_k6` | Average CPU cores in use |
+
+## If the clock is wrong
+
+Every latency and rate depends on the system clock. Before each run and during it, the harness compares the clock with the raw
+hardware clock, which nothing adjusts. If they differ by more than 0.3%, it does not start the run, or marks it as failed.
+
+Under WSL this happens. On 2026-12-25 the clock ran 3% fast while Ubuntu's time service set it to internet time and Windows,
+whose own clock was half a second off, appeared to pull it back. To check, run `adjtimex --print`, if it is installed: `tick`
+should be close to 10000. Pausing `systemd-timesyncd` in Ubuntu, or correcting the Windows clock, should remove the conflict.
+**Neither has been tried yet.**
 
 ## Read the numbers with care
 

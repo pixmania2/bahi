@@ -39,6 +39,7 @@ type result struct {
 	Retries   map[string]int64     `json:"retries"`
 	LockWaits map[string]histogram `json:"lock_waits,omitempty"`
 	CPU       cpu                  `json:"cpu_cores"`
+	Clock     *clockCheck          `json:"clock,omitempty"` // nil if k6 did not run
 
 	Verify       *int            `json:"verify"` // exit code of `bahi verify`
 	VerifyReport json.RawMessage `json:"verify_report,omitempty"`
@@ -88,12 +89,12 @@ func (r *result) readSummary(raw json.RawMessage, duration time.Duration) (windo
 	}
 	r.AchievedRate = float64(r.Entries) / duration.Seconds()
 	if r.Mode == modeOpen {
-		// k6's own counter includes the warm-up. The arrival rate is exact
-		// to one request at each edge of the window.
+		// k6 counts the requests that it dropped, but over the warm-up too.
+		// What is missing from the window is the other limit. It alone
+		// would not do, because a request can be missing for other reasons.
 		due := int64(math.Round(float64(r.TargetRate) * duration.Seconds()))
-		if missing := due - r.Entries - r.GaveUp; missing > 2 {
-			r.Dropped = missing
-		}
+		missing := max(0, due-r.Entries-r.GaveUp)
+		r.Dropped = min(missing, int64(m["dropped_iterations"].Values["count"]))
 	}
 	l := m["entry_latency"].Values
 	r.Latency = latency{P50: l["med"], P99: l["p(99)"], P999: l["p(99.9)"], Max: l["max"]}

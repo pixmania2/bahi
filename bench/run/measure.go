@@ -37,6 +37,9 @@ type harness struct {
 // An error before step 3 means that nothing was measured. From then on
 // whatever goes wrong is part of the result.
 func (h *harness) measure(ctx context.Context, r oneRun) (*result, error) {
+	if err := checkClocks(ctx); err != nil {
+		return nil, err
+	}
 	if err := h.db.reset(ctx, r.Variant); err != nil {
 		return nil, fmt.Errorf("reset the database: %w", err)
 	}
@@ -62,7 +65,13 @@ func (h *harness) measure(ctx context.Context, r oneRun) (*result, error) {
 	service := watchProcess(watch, srv.cmd.Process.Pid)
 	postgres := watchContainer(watch, h.container, limit)
 
+	clock, err := watchClocks(watch)
+	if err != nil {
+		return nil, errors.Join(err, srv.stop())
+	}
 	summary, load, loadErr := h.runK6(ctx, r, srv.url, limit)
+	drift := clock.check()
+	res.Clock = &drift
 	stopErr := srv.stop()
 	stopWatch()
 	res.K6 = summary
@@ -73,6 +82,9 @@ func (h *harness) measure(ctx context.Context, r oneRun) (*result, error) {
 	} else {
 		res.readMetrics(metrics, w)
 		res.CPU = cpu{Postgres: postgres.during(w), Bahi: service.during(w), K6: load.during(w)}
+	}
+	if p := drift.problem(); p != "" {
+		res.fail(p)
 	}
 	if stopErr != nil {
 		res.fail(stopErr.Error())
