@@ -14,10 +14,22 @@ import (
 )
 
 // This file is the only place that takes the ledger lock and that locks or
-// updates balance rows (ADR-0001, ADR-0011). Deadlocks are impossible only
+// updates balance rows (ADR-0001, ADR-0011), apart from strategy_racy.go,
+// which a normal build does not contain. Deadlocks are impossible only
 // while every write path takes its locks here and in this order: first
 // lockLedger, then lockBalances once with all the accounts it needs. A close
 // takes only lockLedgerExclusive.
+
+// balanceStrategy is how the write paths lock balance rows and move them.
+type balanceStrategy struct {
+	lock   func(ctx context.Context, q *db.Queries, ids []uuid.UUID) (map[ledger.AccountID]ledger.Balance, error)
+	update func(ctx context.Context, q *db.Queries, before, after map[ledger.AccountID]ledger.Balance) error
+}
+
+// balanceRows is the strategy every write path uses. It is always lock first
+// (ADR-0001). Only a build with the racetest tag can swap it, for the
+// concurrency suite's deliberate bugs (strategy_racy.go, spec W5-01 K1).
+var balanceRows = balanceStrategy{lock: lockBalances, update: updateBalances}
 
 // ledgerLockClass is the first half of the ledger's advisory lock key. It
 // keeps these locks apart from any other use of advisory locks. The value is

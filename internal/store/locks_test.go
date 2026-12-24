@@ -72,8 +72,21 @@ func TestOnlyLocksTouchesBalances(t *testing.T) {
 	if want := []string{"internal/store/db/locks.sql.go", "internal/store/queries/locks.sql"}; !slices.Equal(writes, want) {
 		t.Errorf("files that update or lock account_balances: %q, want %q", writes, want)
 	}
-	if want := []string{"internal/store/locks.go"}; !slices.Equal(calls, want) {
+	if want := []string{"internal/store/locks.go", "internal/store/strategy_racy.go"}; !slices.Equal(calls, want) {
 		t.Errorf("files that call the locking queries: %q, want %q", calls, want)
+	}
+}
+
+// The deliberately broken strategies of the concurrency suite must never be
+// part of a normal build (spec W5-01, K1). Go reads a build constraint only
+// before the package clause, so the first line has to be the tag.
+func TestBrokenStrategiesNeedTheTag(t *testing.T) {
+	text, err := os.ReadFile("strategy_racy.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first, _, _ := strings.Cut(string(text), "\n"); first != "//go:build racetest" {
+		t.Errorf("strategy_racy.go starts with %q, want the racetest build tag", first)
 	}
 }
 

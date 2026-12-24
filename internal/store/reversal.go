@@ -77,7 +77,7 @@ func reverse(ctx context.Context, q *db.Queries, tenant uuid.UUID, in ReverseInp
 	for i, l := range original.Lines {
 		ids[i] = uuid.UUID(l.AccountID)
 	}
-	before, err := lockBalances(ctx, q, ids)
+	before, err := balanceRows.lock(ctx, q, ids)
 	if err != nil {
 		return Entry{}, err
 	}

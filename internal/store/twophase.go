@@ -97,7 +97,7 @@ func resolve(ctx context.Context, q *db.Queries, tenant uuid.UUID, kind ledger.K
 	for i, l := range pending.Lines {
 		ids[i] = uuid.UUID(l.AccountID)
 	}
-	before, err := lockBalances(ctx, q, ids)
+	before, err := balanceRows.lock(ctx, q, ids)
 	if err != nil {
 		return Entry{}, err
 	}
