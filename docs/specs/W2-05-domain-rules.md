@@ -133,6 +133,10 @@ needs an asset that is registered differently is `validation-failed`. As in E2, 
 stored under the key, and a 400 or 404 leaves it unused. *(Changed 2026-12-24: creation is replayed, as the contract
 says. Before, the key was required but not used. The owner approves this by merging the pull request.)*
 
+**E9. Accounts with `SYSTEM_ONLY`:** `forbidden` can also come later than E2 step 3, once the accounts are known: in E3
+after step 2, and in E4, E5 and E6 right after `not-found`. Like the other `403`, it is not stored
+(`M2-13-system-only.md`).
+
 ## Questions for the owner
 
 | # | Question | Proposal |

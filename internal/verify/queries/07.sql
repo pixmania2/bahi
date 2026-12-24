@@ -8,4 +8,4 @@ SELECT e.tenant_id, 'entry ' || e.id AS subject,
                       AND c.closed_through >= e.effective_date
                       AND c.closed_at < e.created_at
  WHERE e.kind <> 'void'
- GROUP BY e.id
+ GROUP BY e.tenant_id, e.id, e.kind, e.effective_date, e.created_at

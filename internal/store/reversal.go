@@ -19,6 +19,7 @@ type ReverseInput struct {
 	Description   string      // "" for the default, "Reversal of <original id>"
 	CreatedBy     string      // the principal's subject
 	Traceparent   string      // of the request; "" if it had none
+	MaySystem     bool        // the principal may move SYSTEM_ONLY accounts
 }
 
 // ReverseEntry posts a new entry that cancels the effect of an earlier one.
@@ -45,6 +46,9 @@ func reverse(ctx context.Context, q *db.Queries, st strategy, tenant uuid.UUID, 
 	// is reversed can change, and that is read again below.
 	original, err := loadEntry(ctx, q, in.Original)
 	if err != nil {
+		return Entry{}, err
+	}
+	if err := original.checkMayMove(in.MaySystem); err != nil { // spec M2-13
 		return Entry{}, err
 	}
 	if !original.Reversible() { // X1

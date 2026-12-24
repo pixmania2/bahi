@@ -166,7 +166,8 @@ flowchart TB
 | Verify | `internal/verify`, run by `bahi verify` | Run the invariant queries of §9 | Mutate anything |
 | Telemetry | `internal/telemetry` | Every metric and span, in one place (§12) | Take a tenant, an account or an amount as a label |
 
-One binary with four sub-commands: `bahi serve`, `bahi verify`, `bahi admin` (creates tenants and API keys) and
+One binary with five sub-commands: `bahi serve`, `bahi verify`, `bahi purge` (deletes old idempotency keys, §7.1),
+`bahi admin` (creates tenants and API keys) and
 `bahi relay` *(M2; until then it prints "not implemented" and exits 1)*. The relay is a separate mode so
 that it can run under a different database role (§11) and so that the API can scale without multiplying
 relays.
@@ -419,8 +420,8 @@ The key goes through two transactions:
 
 "Same request" means equal SHA-256 over method, route and the canonical re-serialisation of the *validated*
 request, not the raw bytes. The stored response is the body as it was at creation; it does not track later
-state. Keys are to be kept for 7 days and then purged by a maintenance job. The job is not built, so M1 keeps every key;
-only its database role exists (`bahi_maint`, §11). The unique external reference is the second
+state. Keys are kept for 7 days, counted from the last claim, and then purged by `bahi purge`, which a scheduler
+runs as `bahi_maint` (§11). The unique external reference is the second
 line of defence after purge.
 
 ### 7.2 Time
@@ -448,7 +449,7 @@ machine-readable specifics. Rule for status codes: **422** when the request can 
 | `validation-failed` | 400 | Malformed JSON, missing field, wrong type, non-integer amount | `errors[]` (pointer, reason) |
 | `idempotency-key-missing` | 400 | Mutation without the header | |
 | `unauthenticated` | 401 | No or invalid credentials | |
-| `forbidden` | 403 | Principal lacks the scope that the endpoint needs | |
+| `forbidden` | 403 | Principal lacks the scope of the operation, or `ledger:system` for a `SYSTEM_ONLY` account (`docs/specs/M2-13-system-only.md`) | `account_id`, `line_no` (`SYSTEM_ONLY` only) |
 | `not-found` | 404 | Unknown id, **or an id that belongs to another tenant** | |
 | `unbalanced-entry` | 422 | Debits and credits differ for an asset | `asset`, `debits_minor`, `credits_minor` |
 | `invalid-entry` | 422 | Fewer than two lines, too many lines, amounts that take a sum or an account total past `int64` | |
@@ -652,7 +653,7 @@ migrations; an attacker with a stolen API credential; a bug in Bahi itself.
 | `bahi_owner` | Migrations only | Owns all objects | Tables use `FORCE ROW LEVEL SECURITY`, so even the owner is filtered |
 | `bahi_app` | `bahi serve` | `SELECT, INSERT` on ledger tables; `UPDATE` only on `account_balances` and the column `ledgers.closes`; `INSERT` on `outbox`; `SELECT, INSERT, UPDATE` on `idempotency_keys`; `SELECT` on `tenants` and `api_keys`. *(M2)* the recon tables | Subject to RLS |
 | `bahi_relay` | `bahi relay` *(M2)* | `SELECT, UPDATE (published_at), DELETE` on `outbox`; nothing else | `outbox` has no RLS |
-| `bahi_maint` | Purge job *(not built)* | `SELECT, DELETE` on `idempotency_keys`; nothing else | `BYPASSRLS`, which is safe only because the grant is one table |
+| `bahi_maint` | `bahi purge` | `SELECT, DELETE` on `idempotency_keys`; nothing else | `BYPASSRLS`, which is safe only because the grant is one table |
 | `bahi_verify` | `bahi verify` | `SELECT` everywhere | `BYPASSRLS`; read-only |
 
 The policy on every tenant table is `tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid`.
@@ -674,8 +675,8 @@ the next.
 
 **Authentication** (Q5) is a small `Authenticator` interface that yields `{tenant_id, subject, scopes}`. M1 implements
 it with hashed static API keys, which `bahi admin` creates and revokes; OIDC JWT validation can follow behind the same
-interface. Scopes: `ledger:read`, `ledger:write` and `ledger:close`. `ledger:system` (may post to `SYSTEM_ONLY` accounts)
-can be granted but is not checked yet (Q12). `recon:write` arrives with M2.
+interface. Scopes: `ledger:read`, `ledger:write` and `ledger:close`. `ledger:system` is needed as well
+as `ledger:write` to move a `SYSTEM_ONLY` account (`docs/specs/M2-13-system-only.md`). `recon:write` arrives with M2.
 
 **Secrets:** database URLs and API key pepper from the environment; `.env` is ignored by git;
 `.env.example` documents the names.
@@ -821,9 +822,9 @@ compared against.
 | No hash chain | A privileged database user could rewrite a row *and* its hash | Per-ledger chain or periodic Merkle root published outside the database |
 | As-of balance reads lines | Cost grows with the number of lines after the date | Snapshot totals at each period close and read forward from the snapshot |
 | Creating assets, ledgers and accounts does not replay by key (§7.1) | A retry after a success answers `409 duplicate-code` | Store the key for these requests too |
-| Idempotency keys are never purged | The table grows; keys are remembered longer than the promised 7 days | The purge job, as `bahi_maint` |
+| Nothing in Bahi schedules `bahi purge` | Until an operator schedules it, the key table grows and keys are remembered longer than 7 days | Run it from cron or a platform scheduler |
 | Outbox rows are written but not published | No consumer sees an event until the relay exists *(M2)* | The relay of §8.4 |
-| `SYSTEM_ONLY` is stored but not enforced | Any key with `ledger:write` can post to such an account | Check the `ledger:system` scope when posting |
+| The chart template marks no account `SYSTEM_ONLY` | In a ledger made from it, any key with `ledger:write` can post to the tax and stock accounts, and flags cannot change later | Set the flag in the template |
 | All tenants share one database (ADR-0010) | No performance isolation; a database superuser sees every tenant | Separate databases for tenants that need it |
 | Effective date is not checked against any clock | A producer bug can date entries years away | Optional guard against a configured business clock |
 | Reconciliation is one-to-one, exact amount, CSV only | Split and combined payments become breaks | Many-to-many matching, scored narration matching, MT940 and camt.053 |
@@ -845,7 +846,7 @@ compared against.
 | Q9 | Guard against far-future or far-past effective dates? | **Built as proposed.** None in MVP (callers may run on a simulated clock); document it | Posting issue |
 | Q10 | Idempotency key format and retention; status for key reuse | **Decided 2026-12-18:** opaque string up to 255 characters (UUID recommended); 7 days; `409` | Contracts |
 | Q11 | Account codes: the platform's example request uses codes (`5100-purchases`, `2310-input-cgst`) that disagree with the chart in `docs/reference/` | **Built as proposed (W2-03).** The reference chart wins; fix the example when the contract is written | Template issue |
-| Q12 | `SYSTEM_ONLY` in MVP? It needs scopes to mean anything | **Built as proposed (W2-03).** Keep the flag bit reserved; enforce it when authentication has scopes | Week 1 |
+| Q12 | `SYSTEM_ONLY` in MVP? It needs scopes to mean anything | **Built as proposed.** Flag bit reserved in M1 (W2-03), enforced by the scope `ledger:system` in M2-13 | Week 1 |
 | Q13 | Event partition key. An entry touches several accounts, so "key by account" cannot apply to entry events | **Decided 2026-12-18:** key by ledger, with the per-account ordering guarantee of §8.4 | Contracts |
 | Q14 | Cap on lines per entry and accounts per batch | **Built as proposed (W2-03, W2-05).** 500 lines; 1,000 accounts | Contracts |
 | Q15 | Amounts on the wire: JSON number, JSON string, or number with a documented bound (ADR-0008) | **Decided 2026-12-18: base-10 integer strings** over the full `int64` range (owner chose against the earlier proposal of a number bounded at 2^53 − 1) | Contracts |

@@ -38,6 +38,10 @@ type Entry struct {
 	AccountCodes map[ledger.AccountID]string // of every account in Lines
 	// ResolvedKind is KindCommit or KindVoid if ResolvedBy is set, else "".
 	ResolvedKind ledger.Kind
+
+	// systemLine is the first line on a SYSTEM_ONLY account, or nil. Only
+	// loadEntry sets it.
+	systemLine *ledger.Line
 }
 
 // PostInput is a request to post an entry.
@@ -45,6 +49,7 @@ type PostInput struct {
 	Entry       ledger.EntryInput // PostEntry sets the ID
 	CreatedBy   string            // the principal's subject
 	Traceparent string            // of the request; "" if it had none
+	MaySystem   bool              // the principal may move SYSTEM_ONLY accounts
 }
 
 // EntryRenderer turns the outcome of an entry mutation into the response
@@ -58,7 +63,8 @@ type EntryRenderer struct {
 // PostEntry posts one entry (spec W3-01). Same key and same request give the
 // same response, whether it was a success or a business failure.
 //
-// Errors: ErrKeyReused, ErrKeyInProgress, ErrLockTimeout, or an internal one.
+// Errors: ErrKeyReused, ErrKeyInProgress, ErrLockTimeout, ledger.ErrSystemOnly
+// (not stored under the key, spec M2-13), or an internal one.
 // A business failure is not an error here but a Response with its status.
 func (s *Store) PostEntry(ctx context.Context, m Idempotency, in PostInput, render EntryRenderer) (Response, error) {
 	return s.mutate(ctx, m, render.Failure, func(ctx context.Context, tx pgx.Tx) (Response, uuid.UUID, error) {
@@ -86,6 +92,11 @@ func post(ctx context.Context, q *db.Queries, st strategy, tenant uuid.UUID, in 
 	accounts, codes, err := resolveAccounts(ctx, q, in.Entry)
 	if err != nil {
 		return Entry{}, err
+	}
+	if !in.MaySystem {
+		if err := checkSystemOnly(in.Entry.Lines, accounts, codes); err != nil {
+			return Entry{}, err
+		}
 	}
 
 	// P5.
@@ -215,6 +226,36 @@ func resolveAccounts(ctx context.Context, q *db.Queries, in ledger.EntryInput) (
 	return accounts, codes, nil
 }
 
+// checkSystemOnly refuses requested lines that name a SYSTEM_ONLY account (spec
+// M2-13). It runs before any balance is locked, so a caller that is refused
+// never makes others wait. A line whose account is unknown is left to NewEntry.
+func checkSystemOnly(lines []ledger.LineInput, accounts map[ledger.AccountID]ledger.Account, codes map[ledger.AccountID]string) error {
+	byCode := make(map[string]ledger.AccountID, len(codes))
+	for id, code := range codes {
+		byCode[code] = id
+	}
+	for i, l := range lines {
+		id := l.AccountID
+		if l.AccountCode != "" {
+			id = byCode[l.AccountCode]
+		}
+		// An id that is not in the map gives the zero Account, without flags.
+		if accounts[id].Flags&ledger.SystemOnly != 0 {
+			return ledger.ErrSystemOnly{Account: id, Line: i + 1}
+		}
+	}
+	return nil
+}
+
+// checkMayMove is checkSystemOnly for an existing entry whose lines are about
+// to be committed, voided or reversed.
+func (e Entry) checkMayMove(maySystem bool) error {
+	if maySystem || e.systemLine == nil {
+		return nil
+	}
+	return ledger.ErrSystemOnly{Account: e.systemLine.AccountID, Line: e.systemLine.LineNo}
+}
+
 // storeEntry writes the entry row and its lines (first half of P7).
 func storeEntry(ctx context.Context, q *db.Queries, e Entry, createdBy string) error {
 	n, err := q.InsertEntry(ctx, db.InsertEntryParams{
@@ -333,6 +374,10 @@ func toEntry(row db.GetEntryRow, lines []db.GetEntryLinesRow) (Entry, error) {
 			LineNo: int(l.LineNo), AccountID: id, Asset: l.AssetCode,
 			Direction: ledger.Direction(l.Direction), AmountMinor: l.AmountMinor,
 		})
+		if e.systemLine == nil && ledger.Flags(l.AccountFlags)&ledger.SystemOnly != 0 {
+			line := e.Lines[len(e.Lines)-1]
+			e.systemLine = &line
+		}
 	}
 	return e, nil
 }

@@ -115,6 +115,16 @@ func run(ctx context.Context, tx pgx.Tx, tenant uuid.UUID) (Report, error) {
 		return Report{}, ErrUnknownTenant
 	}
 
+	// PostgreSQL has no statistics on rows newer than the last ANALYZE. It
+	// can then expect one row where there are thousands, and compare every
+	// row of one table with every row of another (a nested loop). Checking a
+	// new tenant with 10,000 entries took minutes that way. With other joins
+	// the time grows in step with the rows. The setting ends with the
+	// transaction.
+	if _, err := tx.Exec(ctx, `SET LOCAL enable_nestloop = off`); err != nil {
+		return Report{}, fmt.Errorf("verify: plan settings: %w", err)
+	}
+
 	for _, c := range checks {
 		r := Result{Invariant: c.invariant, Name: c.name, Rows: []Violation{}}
 		if err := r.query(ctx, tx, tenant); err != nil {
@@ -131,20 +141,61 @@ func run(ctx context.Context, tx pgx.Tx, tenant uuid.UUID) (Report, error) {
 	return report, nil
 }
 
+// oneTenant goes in front of a query to run it on one tenant, $1. A name
+// defined in WITH hides the table of that name, so the query itself, which
+// says FROM entries, now reads only this tenant's entries. NOT MATERIALIZED
+// makes PostgreSQL treat each one as part of the query, so indexes still work.
+//
+// Lines and balance rows have no index on tenant_id, so they are found
+// through their entry or account. = ANY (ARRAY(...)) collects those ids first
+// and then looks each one up in the primary key. The outbox has no index that
+// helps, so it is read in full and filtered. An index would only serve this
+// command, and every posting would pay for it.
+//
+// Every table that a query names must be here. TestReadsOneTenant fails if
+// one is missing.
+const oneTenant = `
+	WITH entries AS NOT MATERIALIZED (
+	    SELECT * FROM public.entries WHERE tenant_id = $1
+	), accounts AS NOT MATERIALIZED (
+	    SELECT * FROM public.accounts WHERE tenant_id = $1
+	), entry_lines AS NOT MATERIALIZED (
+	    SELECT * FROM public.entry_lines
+	     WHERE entry_id = ANY (ARRAY(SELECT id FROM public.entries WHERE tenant_id = $1))
+	), account_balances AS NOT MATERIALIZED (
+	    SELECT * FROM public.account_balances
+	     WHERE account_id = ANY (ARRAY(SELECT id FROM public.accounts WHERE tenant_id = $1))
+	), idempotency_keys AS NOT MATERIALIZED (
+	    SELECT * FROM public.idempotency_keys WHERE tenant_id = $1
+	), period_closes AS NOT MATERIALIZED (
+	    SELECT * FROM public.period_closes WHERE tenant_id = $1
+	), outbox AS NOT MATERIALIZED (
+	    SELECT * FROM public.outbox WHERE tenant_id = $1
+	)`
+
+// scope returns what to put in front of a query, and its arguments. For all
+// tenants that is nothing: the query reads the tables themselves.
+func scope(tenant uuid.UUID) (with string, args []any) {
+	if tenant == uuid.Nil {
+		return "", nil
+	}
+	return oneTenant, []any{tenant}
+}
+
 // query runs the check's SQL and records the rows it returns.
 func (r *Result) query(ctx context.Context, tx pgx.Tx, tenant uuid.UUID) error {
 	sql, err := queries.ReadFile(fmt.Sprintf("queries/%02d.sql", r.Invariant))
 	if err != nil {
 		return err
 	}
-	// The text comes from the embedded files only. The window function
+	with, args := scope(tenant)
+	// The text comes from this package only. The window function
 	// count(*) OVER () counts every row, before LIMIT cuts them.
-	rows, err := tx.Query(ctx, `
+	rows, err := tx.Query(ctx, with+fmt.Sprintf(`
 		SELECT tenant_id, subject, detail, count(*) OVER ()
-		  FROM (`+string(sql)+`) AS violations
-		 WHERE $1 = '00000000-0000-0000-0000-000000000000'::uuid OR tenant_id = $1
+		  FROM (%s) AS violations
 		 ORDER BY tenant_id, subject, detail
-		 LIMIT $2`, tenant, MaxRows)
+		 LIMIT %d`, sql, MaxRows), args...)
 	if err != nil {
 		return err
 	}

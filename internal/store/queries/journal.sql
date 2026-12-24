@@ -78,7 +78,7 @@ LEFT JOIN entries AS s ON s.tenant_id = e.tenant_id AND s.resolves_entry_id = e.
 WHERE e.id = @id;
 
 -- name: GetEntryLines :many
-SELECT l.line_no, l.account_id, a.code AS account_code, l.asset_code, l.direction, l.amount_minor
+SELECT l.line_no, l.account_id, a.code AS account_code, a.flags AS account_flags, l.asset_code, l.direction, l.amount_minor
 FROM entry_lines AS l
 JOIN accounts AS a ON a.id = l.account_id
 WHERE l.entry_id = @entry_id

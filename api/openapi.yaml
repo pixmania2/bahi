@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Bahi ledger API
-  version: 1.0.0-draft.3
+  version: 1.0.0-draft.4
   summary: Double-entry ledger with two-phase entries, reversals and period close.
   description: |
     Contract for Bahi milestone M1 (ledger core). Source of truth lives in
@@ -473,6 +473,10 @@ components:
         `ledger:read` for every `GET`, `ledger:close` for `closePeriod`, and `ledger:write` for every
         other `POST`. No scope includes another.
 
+        `ledger:system` is needed as well as `ledger:write` to post, reserve, commit, void or reverse an
+        entry with a line on a `SYSTEM_ONLY` account. Without it the answer is `403 forbidden` with
+        `account_id` and `line_no` of the first such line.
+
   parameters:
     IdempotencyKey:
       name: Idempotency-Key
@@ -522,7 +526,7 @@ components:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
     Forbidden:
-      description: '`forbidden`: the API key lacks the scope this operation needs'
+      description: '`forbidden`: the API key lacks the scope this operation needs, or `ledger:system` for a `SYSTEM_ONLY` account'
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
@@ -604,7 +608,9 @@ components:
     AccountFlag:
       type: string
       enum: [DEBITS_MUST_NOT_EXCEED_CREDITS, CREDITS_MUST_NOT_EXCEED_DEBITS, SYSTEM_ONLY]
-      description: Immutable after creation. `SYSTEM_ONLY` is stored but not enforced in M1 (design Q12).
+      description: |
+        Immutable after creation. Only an API key with the scope `ledger:system` can move an account that
+        has `SYSTEM_ONLY`. Creating or reading such an account does not need that scope.
     Direction:
       type: string
       enum: [debit, credit]
@@ -949,6 +955,7 @@ components:
         reversed_by: { $ref: '#/components/schemas/Uuid' }
         today: { $ref: '#/components/schemas/Date' }
       x-extensions:
+        forbidden: [account_id, line_no] # only for a SYSTEM_ONLY account
         unbalanced-entry: [asset, debits_minor, credits_minor]
         unknown-account: [line_no]
         duplicate-external-ref: [entry_id]

@@ -89,7 +89,7 @@ runs. The outbox insert must still follow the balance updates, or the event orde
 Found while closing M1. The original M2 list had none of them.
 
 **M2-11 · Purge of idempotency keys** ([design §7.1](../design.md#71-idempotency-adr-0003-option-b), [§11](../design.md#11-security-and-threat-model)).
-Keys are promised for 7 days, but nothing deletes them, so the table only grows. A `bahi` sub-command, run on a schedule, deletes older
+*Built: `bahi purge`.* Keys are promised for 7 days, but in M1 nothing deletes them, so the table only grows. A `bahi` sub-command, run on a schedule, deletes older
 keys in small batches as `bahi_maint`, the role that exists for this. A test shows that a key younger than 7 days is never deleted, and
 that `bahi verify` stays clean after a purge.
 
@@ -98,5 +98,5 @@ When the pool is empty, a request waits until its client leaves. It should give 
 `Retry-After`, as a lock timeout does today. Nothing was stored, so the client can retry with the same key.
 
 **M2-13 · Enforce `SYSTEM_ONLY`** ([design §11](../design.md#11-security-and-threat-model), Q12 in [§17](../design.md#17-open-questions-for-the-owner)).
-Refuse a line on a `SYSTEM_ONLY` account unless the key has the scope `ledger:system`. The spec has to say whether commit, void and
-reversal need the scope too. Munshi needs this for its tax and stock accounts. It is the last of the three, because no client uses the flag yet.
+Built, by [its spec](../specs/M2-13-system-only.md): a line on a `SYSTEM_ONLY` account is refused unless the key has the scope
+`ledger:system`, for commit, void and reversal too. Munshi needs this for its tax and stock accounts.

@@ -8,12 +8,15 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
 
+	"github.com/pixmania2/bahi/internal/api/auth"
 	"github.com/pixmania2/bahi/internal/api/middleware"
 	"github.com/pixmania2/bahi/internal/api/problem"
+	"github.com/pixmania2/bahi/internal/ledger"
 	"github.com/pixmania2/bahi/internal/store"
 )
 
@@ -52,12 +55,20 @@ func creationRenderer[T any](ctx context.Context, toBody func(T) any) store.Rend
 // writeOutcome answers a mutation: the stored response, new or replayed, or
 // the problem for an error that is not remembered.
 func (h *handlers) writeOutcome(w http.ResponseWriter, r *http.Request, op string, resp store.Response, err error) {
+	var system ledger.ErrSystemOnly
 	switch {
 	case errors.Is(err, store.ErrKeyReused):
 		problem.Write(w, r, problem.IdempotencyKeyReused, "This Idempotency-Key was used for a different request.", nil)
 	case errors.Is(err, store.ErrKeyInProgress):
 		problem.Write(w, r, problem.IdempotencyKeyInProgress,
 			"Another request with this Idempotency-Key is being processed. Retry later with the same key.", nil)
+	case errors.As(err, &system):
+		subject, _ := origin(r.Context())
+		h.log.InfoContext(r.Context(), "authorization failed",
+			slog.String("subject", subject), slog.String("scope", auth.ScopeLedgerSystem))
+		problem.Write(w, r, problem.Forbidden,
+			"Line "+strconv.Itoa(system.Line)+" is on a SYSTEM_ONLY account, and this API key lacks the scope "+auth.ScopeLedgerSystem+".",
+			map[string]any{"account_id": system.Account.String(), "line_no": system.Line})
 	case isNotFound(err):
 		problem.Write(w, r, problem.NotFound, notFoundDetail, nil)
 	case errors.Is(err, store.ErrLockTimeout), errors.Is(err, store.ErrRetriesExhausted), errors.Is(err, store.ErrPoolTimeout):
