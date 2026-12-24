@@ -181,7 +181,7 @@ func TestCloseRejects(t *testing.T) {
 	} {
 		wantPointers(t, b.close("k", own, body), pointer)
 	}
-	if n := b.rows("idempotency_keys"); n != 0 {
+	if n := b.keys(); n != 0 {
 		t.Errorf("%d idempotency rows, want 0: a 400 must not use up a key", n)
 	}
 	for _, id := range []string{uuid.NewString(), uuid.Nil.String(), "x", foreign.ledger.String()} {

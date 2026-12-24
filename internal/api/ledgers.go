@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/pixmania2/bahi/internal/api/decode"
-	"github.com/pixmania2/bahi/internal/api/problem"
 	"github.com/pixmania2/bahi/internal/ledger"
 	"github.com/pixmania2/bahi/internal/store"
 	"github.com/pixmania2/bahi/internal/store/db"
@@ -19,7 +18,8 @@ import (
 const maxLedgerNameLen = 100
 
 // createLedgerRequest is the contract's CreateLedgerRequest. Template is a
-// pointer so that "no template" and an empty template name differ.
+// pointer so that "no template" and an empty template name differ. Like
+// createEntryRequest it is what the idempotency hash covers.
 type createLedgerRequest struct {
 	Name     string  `json:"name"`
 	Template *string `json:"template"`
@@ -94,24 +94,24 @@ func (h *handlers) createLedger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	l, accounts, err := h.store.CreateLedger(r.Context(), tenant, req.Name, tmpl)
-	var mismatch *store.AssetMismatchError
-	switch {
-	case errors.Is(err, store.ErrDuplicateLedgerName):
-		problem.Write(w, r, problem.DuplicateCode, "A ledger with this name already exists.", nil)
+	idem, err := idempotency(r, tenant, req)
+	if err != nil {
+		h.internal(w, r, "create ledger", err)
 		return
-	case errors.As(err, &mismatch):
+	}
+	resp, err := h.store.CreateLedger(r.Context(), idem, req.Name, tmpl, creationRenderer(r.Context(), func(l store.NewLedger) any {
+		return createLedgerResponse{
+			Ledger: toLedgerResponse(l.Ledger, ledger.Date{}), Accounts: toAccountResponses(l.Accounts),
+		}
+	}))
+	var mismatch *store.AssetMismatchError
+	if errors.As(err, &mismatch) {
 		errs.add("/template", "needs asset "+mismatch.Want.Code+
 			" as a currency, but it is registered with another kind or scale")
 		errs.reject(w, r)
 		return
-	case err != nil:
-		h.internal(w, r, "create ledger", err)
-		return
 	}
-	writeJSON(w, http.StatusCreated, createLedgerResponse{
-		Ledger: toLedgerResponse(l, ledger.Date{}), Accounts: toAccountResponses(accounts),
-	})
+	h.writeOutcome(w, r, "create ledger", resp, err)
 }
 
 // getLedger handles GET /v1/ledgers/{ledger_id}.
