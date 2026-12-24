@@ -10,21 +10,24 @@ import (
 	"github.com/pixmania2/bahi/internal/ledger"
 )
 
+// hashRows reads what the content hash covers: one row per line, or one row
+// without a line for a void. The rows of an entry follow each other because
+// of the ORDER BY.
+const hashRows = `
+	SELECT e.tenant_id, e.id, e.ledger_id, e.kind, coalesce(to_char(e.effective_date, 'YYYY-MM-DD'), ''),
+	       coalesce(e.description, ''), coalesce(e.external_system, ''), coalesce(e.external_id, ''),
+	       e.reverses_entry_id, e.resolves_entry_id, e.content_hash,
+	       l.line_no, l.account_id, l.asset_code, l.direction, l.amount_minor
+	  FROM entries e
+	  LEFT JOIN entry_lines l ON l.entry_id = e.id
+	 ORDER BY e.id, l.line_no`
+
 // checkHashes recomputes the content hash of every entry and compares it
 // with the stored one (spec W2-05, H1). It reads the entries as one stream,
 // so memory use does not grow with the ledger.
 func (r *Result) checkHashes(ctx context.Context, tx pgx.Tx, tenant uuid.UUID) error {
-	// One row per line, or one row without a line for a void. The rows of
-	// an entry follow each other because of the ORDER BY.
-	rows, err := tx.Query(ctx, `
-		SELECT e.tenant_id, e.id, e.ledger_id, e.kind, coalesce(to_char(e.effective_date, 'YYYY-MM-DD'), ''),
-		       coalesce(e.description, ''), coalesce(e.external_system, ''), coalesce(e.external_id, ''),
-		       e.reverses_entry_id, e.resolves_entry_id, e.content_hash,
-		       l.line_no, l.account_id, l.asset_code, l.direction, l.amount_minor
-		  FROM entries e
-		  LEFT JOIN entry_lines l ON l.entry_id = e.id
-		 WHERE $1 = '00000000-0000-0000-0000-000000000000'::uuid OR e.tenant_id = $1
-		 ORDER BY e.id, l.line_no`, tenant)
+	with, args := scope(tenant)
+	rows, err := tx.Query(ctx, with+hashRows, args...)
 	if err != nil {
 		return err
 	}
