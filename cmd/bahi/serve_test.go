@@ -3,9 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -140,11 +143,51 @@ func TestServeReadyzWithoutDatabase(t *testing.T) {
 	}
 }
 
+// With a collector configured, the server sends its telemetry at the latest
+// when it stops. The other tests run without one.
+func TestServeSendsTelemetry(t *testing.T) {
+	var received atomic.Bool
+	collector := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.URL.Path == "/v1/metrics" && bytes.Contains(body, []byte("bahi_http_request_duration_seconds")) {
+			received.Store(true)
+		}
+	}))
+	defer collector.Close()
+	env := map[string]string{
+		envAppDatabaseURL: testdb.URL(t, testdb.App),
+		envKeyPepper:      testPepper,
+		envHTTPAddr:       "127.0.0.1:0",
+		envOTLPEndpoint:   collector.URL,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stderr lockedBuffer
+	addrCh := make(chan string, 1)
+	done := make(chan int, 1)
+	go func() {
+		done <- serve(ctx, func(k string) string { return env[k] }, &stderr, func(a string) { addrCh <- a })
+	}()
+	resp, err := http.Get("http://" + <-addrCh + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	cancel()
+	if code := <-done; code != exitOK {
+		t.Errorf("exit %d: %s", code, stderr.String())
+	}
+	if !received.Load() {
+		t.Error("the collector did not receive the request metric")
+	}
+}
+
 func TestServeConfigErrors(t *testing.T) {
 	cases := map[string]map[string]string{
 		"no database URL":  {envKeyPepper: testPepper},
 		"short pepper":     {envAppDatabaseURL: "postgres://u@localhost/db", envKeyPepper: "short"},
 		"unknown strategy": {envAppDatabaseURL: "postgres://u@localhost/db", envKeyPepper: testPepper, envStrategy: "optimistic"},
+		"bad collector":    {envAppDatabaseURL: "postgres://u@localhost/db", envKeyPepper: testPepper, envOTLPEndpoint: "localhost:4318"},
 		"bad address":      {envAppDatabaseURL: "postgres://u@localhost/db", envKeyPepper: testPepper, envHTTPAddr: "not an address"},
 	}
 	for name, env := range cases {

@@ -61,7 +61,7 @@ type EntryRenderer struct {
 // Errors: ErrKeyReused, ErrKeyInProgress, ErrLockTimeout, or an internal one.
 // A business failure is not an error here but a Response with its status.
 func (s *Store) PostEntry(ctx context.Context, m Idempotency, in PostInput, render EntryRenderer) (Response, error) {
-	return s.mutate(ctx, m, render.Failure, func(tx pgx.Tx) (Response, uuid.UUID, error) {
+	return s.mutate(ctx, m, render.Failure, func(ctx context.Context, tx pgx.Tx) (Response, uuid.UUID, error) {
 		e, err := post(ctx, db.New(tx), s.strategy, m.Tenant, in)
 		if err != nil {
 			return Response{}, uuid.Nil, err

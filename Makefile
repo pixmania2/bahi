@@ -25,13 +25,21 @@ SQLC         := $(CURDIR)/bin/sqlc-$(SQLC_VERSION)
 GO_VERSION := $(shell awk '/^go /{print $$2}' go.mod)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down test lint vet build generate sqlc-check migrate verify demo bench
+.PHONY: help up dashboard down test lint vet build generate sqlc-check migrate verify demo bench
 
 help: ## list the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
 
 up: ## start Postgres from PLATFORM_DIR/docker-compose.yml (default ../money-stack-platform)
 	$(COMPOSE) up -d --wait postgres
+
+# Grafana's own login is the default of the development image.
+dashboard: ## start Grafana and the collector, and load deploy/grafana/bahi-m1.json
+	$(COMPOSE) up -d otel-lgtm
+	{ printf '{"overwrite":true,"dashboard":'; cat deploy/grafana/bahi-m1.json; printf '}'; } | \
+		curl -sS --fail --retry 60 --retry-delay 2 --retry-all-errors -o /dev/null -u admin:admin \
+		-H 'Content-Type: application/json' --data-binary @- http://localhost:3000/api/dashboards/db
+	@echo "http://localhost:3000/d/bahi-m1"
 
 down: ## stop the platform containers (data volume is kept)
 	$(COMPOSE) down

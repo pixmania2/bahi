@@ -26,6 +26,7 @@ import (
 	"github.com/pixmania2/bahi/internal/api"
 	"github.com/pixmania2/bahi/internal/api/auth"
 	"github.com/pixmania2/bahi/internal/store"
+	"github.com/pixmania2/bahi/internal/telemetry"
 	"github.com/pixmania2/bahi/internal/testdb"
 	"github.com/pixmania2/bahi/internal/verify"
 )
@@ -87,15 +88,16 @@ func (a answer) id() string { s, _ := a.body["id"].(string); return s }
 // env is one scenario: a tenant with a ledger, the real HTTP handler, store
 // and PostgreSQL, and a record of every answer.
 type env struct {
-	t      *testing.T
-	urls   map[testdb.Role]string // the database's connection strings
-	pool   *pgxpool.Pool          // bahi_app, one connection per worker (R2)
-	store  *store.Store
-	srv    *httptest.Server
-	client *http.Client
-	tenant uuid.UUID
-	ledger string
-	inr    string // the asset code
+	t             *testing.T
+	urls          map[testdb.Role]string // the database's connection strings
+	stopTelemetry func()
+	pool          *pgxpool.Pool // bahi_app, one connection per worker (R2)
+	store         *store.Store
+	srv           *httptest.Server
+	client        *http.Client
+	tenant        uuid.UUID
+	ledger        string
+	inr           string // the asset code
 
 	// lenient is true for the controls: unexpected answers are counted, not
 	// failures, because the store under test is wrong on purpose.
@@ -141,22 +143,28 @@ func newEnvIn(t *testing.T, urls map[testdb.Role]string, conns int, strategy sto
 		t.Fatal(err)
 	}
 	cfg.MaxConns = int32(max(conns, 4)) // #nosec G115 -- a small worker count
-	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	st, err := store.New(pool, store.Config{Strategy: strategy})
-	if err != nil {
-		t.Fatal(err)
-	}
 	log := slog.New(slog.DiscardHandler)
+	// Off unless the variable is set. Set it to watch a run on the dashboard
+	// or to measure what telemetry costs (W6-02).
+	tel, stopTelemetry, err := telemetry.Start(context.Background(), os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"), "concurrency", log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := store.NewPool(context.Background(), cfg, tel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.New(pool, store.Config{Strategy: strategy, Telemetry: tel})
+	if err != nil {
+		t.Fatal(err)
+	}
 	srv := httptest.NewServer(api.NewHandler(api.Config{
-		Logger: log, Auth: tenantAuth{},
+		Logger: log, Auth: tenantAuth{}, Telemetry: tel,
 		Ready:  func(context.Context) error { return nil },
 		Routes: api.Routes(st, log),
 	}))
 	e := &env{
-		t: t, urls: urls, pool: pool, store: st, srv: srv, inr: "INR",
+		t: t, urls: urls, stopTelemetry: sync.OnceFunc(func() { _ = stopTelemetry(context.Background()) }), pool: pool, store: st, srv: srv, inr: "INR",
 		client: &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: conns + 4}},
 		tally:  map[string]int{}, created: map[string]bool{},
 	}
@@ -189,6 +197,7 @@ func newTenant(t *testing.T, ownerURL string) uuid.UUID {
 // stop shuts the server and the pool down. It may run twice.
 func (e *env) stop() {
 	e.srv.Close()
+	e.stopTelemetry()
 	e.pool.Close()
 }
 

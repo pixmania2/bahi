@@ -35,6 +35,7 @@ const (
 func init() {
 	racy, random := strategies[LockFirst], strategies[LockFirst]
 	racy.readBalances, racy.moveBalances = readUnlocked, updateOneByOne
+	racy.locksBalances = false
 	random.readBalances = lockInRandomOrder
 	strategies[Racy], strategies[RandomOrder] = racy, random
 }

@@ -40,7 +40,7 @@ func (s *Store) VoidEntry(ctx context.Context, m Idempotency, in ResolveInput, r
 }
 
 func (s *Store) resolve(ctx context.Context, m Idempotency, kind ledger.Kind, in ResolveInput, render EntryRenderer) (Response, error) {
-	return s.mutate(ctx, m, render.Failure, func(tx pgx.Tx) (Response, uuid.UUID, error) {
+	return s.mutate(ctx, m, render.Failure, func(ctx context.Context, tx pgx.Tx) (Response, uuid.UUID, error) {
 		e, err := resolve(ctx, db.New(tx), s.strategy, m.Tenant, kind, in)
 		if err != nil {
 			return Response{}, uuid.Nil, err
