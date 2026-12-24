@@ -36,4 +36,4 @@ Blog post and social posts (tracked outside this repository); demo recording.
 
 ## Definition of done
 - Tag pushed (by the owner); CI green on the tag.
-- No AI-written text in `docs/retro.md` or in the report's conclusions.
+- No AI-written text in the report's conclusions. `docs/retro.md` was to be the same; on 2026-12-24 the owner asked Claude to draft it.
