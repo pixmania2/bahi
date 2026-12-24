@@ -213,7 +213,8 @@ The full list, with what would be done about each, is in [design §16](docs/desi
 - **Events are not published.** They wait in the outbox table until the M2 relay exists.
 - **Creating assets, ledgers and accounts is not replayed.** A retry after a success answers `409 duplicate-code`. Nothing is created twice
   ([design §7.1](docs/design.md#71-idempotency-adr-0003-option-b)).
-- **Idempotency keys are never purged.** The purge after 7 days is designed, not built.
+- **Nothing schedules the purge of idempotency keys.** `bahi purge` deletes keys older than 7 days, but an operator has to run it, for
+  example from cron.
 - **A closed period cannot be re-opened**, a pending entry does not expire, and it is committed in full or voided.
 - **An effective date is not compared with today.** A client's mistake can date an entry years away.
 - **Authentication is static API keys**, created and revoked by an operator command.

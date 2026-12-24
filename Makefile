@@ -25,7 +25,7 @@ SQLC         := $(CURDIR)/bin/sqlc-$(SQLC_VERSION)
 GO_VERSION := $(shell awk '/^go /{print $$2}' go.mod)
 
 .DEFAULT_GOAL := help
-.PHONY: help up dashboard down test lint vet build generate sqlc-check migrate verify demo bench contract contract-check
+.PHONY: help up dashboard down test lint vet build generate sqlc-check migrate verify purge demo bench contract contract-check
 
 help: ## list the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'

@@ -203,9 +203,10 @@ func TestCleanLedger(t *testing.T) {
 func TestCleanAfterPurge(t *testing.T) {
 	b := newBooks(t)
 	ctx := context.Background()
-	if _, err := testdb.Pool(t, testdb.Superuser).Exec(ctx, `update idempotency_keys
+	aged, err := testdb.Pool(t, testdb.Superuser).Exec(ctx, `update idempotency_keys
 		set created_at = created_at - interval '8 days', lease_until = lease_until - interval '8 days'
-		where tenant_id = $1`, b.tenant); err != nil {
+		where tenant_id = $1`, b.tenant)
+	if err != nil {
 		t.Fatal(err)
 	}
 	conn, err := pgx.Connect(ctx, testdb.URL(t, testdb.Maint))
@@ -213,8 +214,8 @@ func TestCleanAfterPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	if n, err := store.PurgeKeys(ctx, conn); err != nil || n != int64(b.keys) {
-		t.Fatalf("purged %d keys, %v; want %d", n, err, b.keys)
+	if n, err := store.PurgeKeys(ctx, conn); err != nil || n == 0 || n != aged.RowsAffected() {
+		t.Fatalf("purged %d keys, %v; want %d", n, err, aged.RowsAffected())
 	}
 	r, err := Run(ctx, testdb.Pool(t, testdb.Verify), b.tenant)
 	if err != nil {
