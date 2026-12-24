@@ -88,12 +88,17 @@ jobs:
   # test job runs them under the default, lock.
   serializable:
     runs-on: ubuntu-latest
+    env:
+      BAHI_CONCURRENCY_STRATEGY: serializable
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: store, API, property, concurrency and fault tests
-        env:
-          BAHI_CONCURRENCY_STRATEGY: serializable
-        run: go test ./internal/store ./internal/api ./tests/... -race -count=1
+      - name: store, API, property and fault tests
+        run: go test ./internal/store ./internal/api ./tests/property ./tests/fault -race -count=1
+      # On its own, because go test runs packages at the same time. Sharing the
+      # CPU with other suites more than doubles the conflicts on the hot account,
+      # and then a request can use up all its retries (spec W5-01, R9).
+      - name: concurrency tests
+        run: go test ./tests/concurrency -race -count=1
