@@ -78,9 +78,6 @@ type Renderer[T any] struct {
 
 // create runs insert under the idempotency protocol (mutate). The response is
 // stored without an entry id, because no entry was created.
-//
-// It is a function and not a method because Go methods cannot have type
-// parameters of their own.
 func create[T any](ctx context.Context, s *Store, m Idempotency, render Renderer[T],
 	insert func(ctx context.Context, q *db.Queries) (T, error),
 ) (Response, error) {
