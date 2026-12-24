@@ -37,7 +37,7 @@ median is taken for each column on its own. A run is clean if it finished and `+
 
 Each cell runs at a share of **its own** saturation rate, so the strategies are not under the same load. Read the
 target rate together with the latency. An achieved rate below the target means that the cell did not keep up; "Dropped"
-counts the requests that the load generator could not send in time. "Clients" names the closed-loop cell that the rate
+counts the requests that the load generator could not send in time. If it is not 0, the latency is too low. "Clients" names the closed-loop cell that the rate
 comes from. It does not limit the connections here.
 
 | Workload | Clients | Strategy | Target/s | Achieved/s | p50 ms | p99 ms | p99.9 ms | Max ms | Errors | Dropped | Retries per 1,000 entries | Clean runs |
@@ -50,8 +50,8 @@ comes from. It does not limit the connections here.
 	b.WriteString(`
 ### Lock wait and CPU at saturation (closed loop)
 
-The lock wait is the mean time that a posting waits for its balance rows. SERIALIZABLE takes no such lock, so it has no
-value there. CPU is in cores, averaged over the measured window.
+The lock wait is the mean time that a posting takes to lock its balance rows. Under SERIALIZABLE a posting waits inside
+its update instead, which is not measured, so the two cannot be compared by this column. CPU is in cores, averaged over the measured window.
 
 | Workload | Clients | Strategy | Lock wait ms | CPU PostgreSQL | CPU bahi | CPU k6 | Clean runs |
 |---|--:|---|--:|--:|--:|--:|--:|

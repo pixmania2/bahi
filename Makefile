@@ -100,6 +100,13 @@ BAHI_VERIFY_DATABASE_URL ?= postgres://bahi_verify:dev-bahi_verify@localhost:543
 verify: build ## check the ledger invariants (bahi verify, as bahi_verify)
 	./bin/bahi verify
 
+# The newest benchmark. For another one: make bench-report BENCH_DIR=docs/benchmarks/<name>
+BENCH_DIR ?= $(patsubst %/,%,$(lastword $(sort $(dir $(wildcard docs/benchmarks/*/summary.csv)))))
+
+bench-report: ## write the tables and charts of a benchmark report from its raw data (BENCH_DIR, default the newest)
+	@test -n "$(BENCH_DIR)" || { echo "make bench-report: no docs/benchmarks/*/summary.csv; run make bench first" >&2; exit 1; }
+	go run ./bench/report "$(BENCH_DIR)"
+
 # make demo settings: synthetic development values, the same as in
 # .env.example.
 BAHI_ADMIN_DATABASE_URL ?= postgres://bahi_owner:dev-bahi_owner@localhost:5433/money?sslmode=disable
@@ -111,10 +118,3 @@ demo: build ## play the demo scenario in a new tenant (after make up and make mi
 
 bench: ## reproduce the benchmarks (placeholder)
 	@echo "make bench: not implemented yet; see W6-03" >&2; exit 1
-
-# The newest benchmark. For another one: make bench-report BENCH_DIR=docs/benchmarks/<name>
-BENCH_DIR ?= $(patsubst %/,%,$(lastword $(sort $(dir $(wildcard docs/benchmarks/*/summary.csv)))))
-
-bench-report: ## write the tables and charts of a benchmark report from its raw data (BENCH_DIR, default the newest)
-	@test -n "$(BENCH_DIR)" || { echo "make bench-report: no docs/benchmarks/*/summary.csv; run make bench first" >&2; exit 1; }
-	go run ./bench/report "$(BENCH_DIR)"
