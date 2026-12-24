@@ -92,8 +92,14 @@ BAHI_VERIFY_DATABASE_URL ?= postgres://bahi_verify:dev-bahi_verify@localhost:543
 verify: build ## check the ledger invariants (bahi verify, as bahi_verify)
 	./bin/bahi verify
 
-demo: ## run the demo scenario (placeholder)
-	@echo "make demo: not implemented yet; see W6-01" >&2; exit 1
+# make demo settings: synthetic development values, the same as in
+# .env.example.
+BAHI_ADMIN_DATABASE_URL ?= postgres://bahi_owner:dev-bahi_owner@localhost:5433/money?sslmode=disable
+BAHI_APP_DATABASE_URL   ?= postgres://bahi_app:dev-bahi_app@localhost:5433/money?sslmode=disable
+BAHI_KEY_PEPPER         ?= dev-pepper-not-secret-0123456789abcdef
+
+demo: build ## play the demo scenario in a new tenant (after make up and make migrate)
+	go run ./cmd/bahi-demo
 
 bench: ## reproduce the benchmarks (placeholder)
 	@echo "make bench: not implemented yet; see W6-03" >&2; exit 1
