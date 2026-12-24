@@ -17,6 +17,12 @@ permissions:
 jobs:
   property:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false # a failure under one strategy says nothing about the other
+      matrix:
+        concurrency: [lock, serializable]
+    env:
+      BAHI_CONCURRENCY_STRATEGY: ${{ matrix.concurrency }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
@@ -34,12 +40,24 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: rapid-failure
+          name: rapid-failure-${{ matrix.concurrency }}
           path: tests/property/testdata/rapid
           if-no-files-found: ignore
 
   concurrency:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false # a failure under one strategy says nothing about the other
+      matrix:
+        include:
+          - concurrency: lock
+            workers: 256
+          # 256 workers on one account are more than retries can carry (spec
+          # W5-04, Q3).
+          - concurrency: serializable
+            workers: 64
+    env:
+      BAHI_CONCURRENCY_STRATEGY: ${{ matrix.concurrency }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -47,16 +65,22 @@ jobs:
         with:
           go-version-file: go.mod
       - name: concurrency scenarios, large budget
-        # 256 workers, 2 minutes per scenario (spec W5-01, R1). The seed
+        # 2 minutes per scenario (spec W5-01, R1). The seed
         # input replays the requests of a failed run.
         env:
           SEED: ${{ inputs.seed || '0' }}
         run: |
           go test ./tests/concurrency -race -count=1 -v -timeout 50m \
-            -concurrency.workers=256 -concurrency.duration=2m -concurrency.seed="$SEED"
+            -concurrency.workers=${{ matrix.workers }} -concurrency.duration=2m -concurrency.seed="$SEED"
 
   fault:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false # a failure under one strategy says nothing about the other
+      matrix:
+        concurrency: [lock, serializable]
+    env:
+      BAHI_CONCURRENCY_STRATEGY: ${{ matrix.concurrency }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7

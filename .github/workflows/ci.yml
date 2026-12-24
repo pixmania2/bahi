@@ -56,3 +56,17 @@ jobs:
           go run ./cmd/bahi --help
           # serve without BAHI_APP_DATABASE_URL must refuse to start.
           if go run ./cmd/bahi serve; then echo "serve without config should exit 1"; exit 1; fi
+
+  # The same tests under the second concurrency strategy (spec W5-04). The
+  # test job runs them under the default, lock.
+  serializable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: store, API, property, concurrency and fault tests
+        env:
+          BAHI_CONCURRENCY_STRATEGY: serializable
+        run: go test ./internal/store ./internal/api ./tests/... -race -count=1
