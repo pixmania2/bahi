@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -71,6 +72,9 @@ type answer struct {
 	problem  string // the problem type without "urn:bahi:problem:", or ""
 	replayed bool
 	body     map[string]any
+	// retryAfter is how long the service asks the client to wait before it
+	// sends the request again (the Retry-After header), or 0.
+	retryAfter time.Duration
 }
 
 // String is how an answer appears in the report and in failures, for example
@@ -202,8 +206,13 @@ func (e *env) stop() {
 }
 
 // send sends one request and records its answer. After 503 retry-exhausted it
-// sends the same request again with the same key, up to maxRetries times; a
-// sixth 503 is returned as it is and fails the scenario (R9).
+// waits as long as Retry-After says and sends the same request again with the
+// same key, up to maxRetries times; a sixth 503 is returned as it is and fails
+// the scenario (R9).
+//
+// The wait matters under the serializable strategy. A worker that sends again
+// at once goes straight back into the conflict that used up its attempts, and
+// on a slow machine it can lose six times in a row.
 func (e *env) send(method, path, key string, body any) answer {
 	var payload []byte
 	if body != nil {
@@ -219,6 +228,7 @@ func (e *env) send(method, path, key string, body any) answer {
 			break
 		}
 		e.retries.Add(1)
+		time.Sleep(a.retryAfter)
 	}
 	if a.status == http.StatusCreated && !a.replayed {
 		e.mu.Lock()
@@ -255,6 +265,9 @@ func (e *env) once(method, path, key string, payload []byte) answer {
 		return answer{problem: "read error: " + err.Error()}
 	}
 	a := answer{status: res.StatusCode, replayed: res.Header.Get("Idempotent-Replayed") == "true", body: map[string]any{}}
+	if s, err := strconv.Atoi(res.Header.Get("Retry-After")); err == nil {
+		a.retryAfter = time.Duration(s) * time.Second
+	}
 	_ = json.Unmarshal(raw, &a.body) // a body that is not JSON shows up as an unexpected answer
 	if typ, ok := a.body["type"].(string); ok && res.StatusCode >= 400 {
 		a.problem = strings.TrimPrefix(typ, "urn:bahi:problem:")
