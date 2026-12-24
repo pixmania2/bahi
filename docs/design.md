@@ -388,10 +388,6 @@ Conventions:
 
 Every mutating request carries `Idempotency-Key`, scoped to the tenant; without the header it is refused.
 
-> **Gap in M1:** the replay described here covers entries (post, commit, void, reverse) and period closes, as invariant 6
-> says. Creating an asset, a ledger or accounts does not store the key yet: a retry after a success answers
-> `409 duplicate-code` instead of the first response. Nothing is created twice, because the names and codes are unique.
-
 **Successes and business outcomes are
 remembered**: a retry with the same key gets the same answer as the first attempt, including a `409` or
 `422`. A client that wants to try again after a failure sends a new key.
@@ -820,7 +816,6 @@ compared against.
 | No pending expiry, no partial commit | Callers must void; a capture for less than the reservation needs void plus post | Timeouts with a sweeper; partial commit that releases the remainder |
 | No hash chain | A privileged database user could rewrite a row *and* its hash | Per-ledger chain or periodic Merkle root published outside the database |
 | As-of balance reads lines | Cost grows with the number of lines after the date | Snapshot totals at each period close and read forward from the snapshot |
-| Creating assets, ledgers and accounts does not replay by key (§7.1) | A retry after a success answers `409 duplicate-code` | Store the key for these requests too |
 | Idempotency keys are never purged | The table grows; keys are remembered longer than the promised 7 days | The purge job, as `bahi_maint` |
 | Outbox rows are written but not published | No consumer sees an event until the relay exists *(M2)* | The relay of §8.4 |
 | `SYSTEM_ONLY` is stored but not enforced | Any key with `ledger:write` can post to such an account | Check the `ledger:system` scope when posting |

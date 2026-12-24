@@ -208,8 +208,6 @@ The full list, with what would be done about each, is in [design §16](docs/desi
 - **Tenants share one database** ([ADR-0010](docs/adr/0010-tenancy-and-row-level-security.md)). Row-level security keeps their data apart. It
   does not keep one tenant's load from slowing another, and a database superuser sees everything.
 - **Events are not published.** They wait in the outbox table until the M2 relay exists.
-- **Creating assets, ledgers and accounts is not replayed.** A retry after a success answers `409 duplicate-code`. Nothing is created twice
-  ([design §7.1](docs/design.md#71-idempotency-adr-0003-option-b)).
 - **Idempotency keys are never purged.** The purge after 7 days is designed, not built.
 - **A closed period cannot be re-opened**, a pending entry does not expire, and it is committed in full or voided.
 - **An effective date is not compared with today.** A client's mistake can date an entry years away.
