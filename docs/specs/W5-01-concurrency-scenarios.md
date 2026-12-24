@@ -1,6 +1,6 @@
 # Spec W5-01: concurrency scenarios and the deliberate race
 
-- **Status:** Draft, waiting for the owner's approval. Drafted by Claude (handbook D15). The owner decided
+- **Status:** Approved by the owner on 2026-12-24. Drafted by Claude (handbook D15). The owner decided
   Q1 to Q3 on 2026-12-23 and 2026-12-24.
 - **Implements:** design §13 (concurrency row, "the deliberate race"); ADR-0001 (lock first, no deadlocks). It tests
   invariants 1 to 8, 11, 12 and 14 of design §9 and changes none of them.
