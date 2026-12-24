@@ -126,6 +126,7 @@ func (h *handlers) createEntry(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	post := store.PostInput{Entry: in}
 	post.CreatedBy, post.Traceparent = origin(ctx)
+	post.MaySystem = maySystem(ctx)
 	resp, err := h.store.PostEntry(ctx, idem, post, entryRenderer(ctx))
 	h.writeOutcome(w, r, "post entry", resp, err)
 }
@@ -139,6 +140,13 @@ func origin(ctx context.Context) (subject, traceparent string) {
 		traceparent = info.Traceparent
 	}
 	return subject, traceparent
+}
+
+// maySystem reports whether the sender may move SYSTEM_ONLY accounts (spec
+// M2-13). Without a principal the answer is no.
+func maySystem(ctx context.Context) bool {
+	p, _ := auth.FromContext(ctx)
+	return p.HasScope(auth.ScopeLedgerSystem)
 }
 
 // entryRenderer renders the outcome of a mutation that creates an entry.
@@ -279,6 +287,8 @@ func businessProblem(err error) (p problem.Problem, detail string, ext map[strin
 		reversed   ledger.ErrAlreadyReversed
 		notForward *store.CloseNotForwardError
 		inFuture   *store.CloseInFutureError
+		asset      *store.DuplicateAssetError
+		codes      *store.DuplicateAccountCodesError
 	)
 	switch {
 	case errors.As(err, &invalid):
@@ -324,6 +334,12 @@ func businessProblem(err error) (p problem.Problem, detail string, ext map[strin
 		return problem.CloseInFuture, "A ledger can be closed through today (" + inFuture.Today.String() +
 				" in Asia/Kolkata) at the latest.",
 			map[string]any{"today": inFuture.Today.String()}, true
+	case errors.As(err, &asset):
+		return problem.DuplicateCode, "Asset code " + asset.Code + " is already registered.", nil, true
+	case errors.Is(err, store.ErrDuplicateLedgerName):
+		return problem.DuplicateCode, "A ledger with this name already exists.", nil, true
+	case errors.As(err, &codes):
+		return problem.DuplicateCode, duplicateCodesDetail(codes.Codes), nil, true
 	}
 	return problem.Problem{}, "", nil, false
 }

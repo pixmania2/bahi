@@ -12,7 +12,7 @@ UNION ALL
 SELECT e.tenant_id, 'entry ' || e.id, format('%s with %s line(s)', e.kind, count(l.entry_id))
   FROM entries e
   LEFT JOIN entry_lines l ON l.entry_id = e.id
- GROUP BY e.id
+ GROUP BY e.tenant_id, e.id, e.kind
 HAVING CASE e.kind WHEN 'void' THEN count(l.entry_id) > 0 ELSE count(l.entry_id) < 2 END
 UNION ALL
 SELECT e.tenant_id, 'entry ' || e.id,

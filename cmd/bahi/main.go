@@ -1,5 +1,5 @@
 // Command bahi is the single Bahi binary. Each run mode is a sub-command
-// (design §5): serve, relay, verify and admin. A mode that is not built yet
+// (design §5): serve, relay, verify, purge and admin. A mode that is not built yet
 // prints "not implemented" and exits 1; later issues fill them in.
 package main
 
@@ -37,6 +37,7 @@ var commands = []command{
 	{name: "serve", summary: "run the HTTP API", issue: "W2-02", run: runServe},
 	{name: "relay", summary: "publish outbox rows to the event bus", issue: "milestone M2"},
 	{name: "verify", summary: "run the ledger invariant checks (read-only)", issue: "W4-03", run: runVerify},
+	{name: "purge", summary: "delete idempotency keys older than 7 days", issue: "M2-11", run: runPurge},
 	{name: "admin", summary: "create tenants and API keys", issue: "W2-01", run: runAdmin},
 }
 

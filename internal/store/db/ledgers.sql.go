@@ -14,7 +14,7 @@ import (
 )
 
 const getAccount = `-- name: GetAccount :one
-SELECT id, tenant_id, ledger_id, code, name, asset_code, type, flags, created_at FROM accounts WHERE id = $1
+SELECT id, tenant_id, ledger_id, code, name, asset_code, type, flags, created_at, limit_debits, limit_credits FROM accounts WHERE id = $1
 `
 
 func (q *Queries) GetAccount(ctx context.Context, id uuid.UUID) (Account, error) {
@@ -30,12 +30,14 @@ func (q *Queries) GetAccount(ctx context.Context, id uuid.UUID) (Account, error)
 		&i.Type,
 		&i.Flags,
 		&i.CreatedAt,
+		&i.LimitDebits,
+		&i.LimitCredits,
 	)
 	return i, err
 }
 
 const getAccountWithClosed = `-- name: GetAccountWithClosed :one
-SELECT accounts.id, accounts.tenant_id, accounts.ledger_id, accounts.code, accounts.name, accounts.asset_code, accounts.type, accounts.flags, accounts.created_at, account_balances.closed
+SELECT accounts.id, accounts.tenant_id, accounts.ledger_id, accounts.code, accounts.name, accounts.asset_code, accounts.type, accounts.flags, accounts.created_at, accounts.limit_debits, accounts.limit_credits, account_balances.closed
 FROM accounts
 JOIN account_balances ON account_balances.account_id = accounts.id
 WHERE accounts.id = $1
@@ -61,6 +63,8 @@ func (q *Queries) GetAccountWithClosed(ctx context.Context, id uuid.UUID) (GetAc
 		&i.Account.Type,
 		&i.Account.Flags,
 		&i.Account.CreatedAt,
+		&i.Account.LimitDebits,
+		&i.Account.LimitCredits,
 		&i.Closed,
 	)
 	return i, err
@@ -155,13 +159,13 @@ WITH account AS (
     INSERT INTO accounts (id, tenant_id, ledger_id, code, name, asset_code, type, flags)
     VALUES ($1, (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid),
             $2, $3, $4, $5, $6, $7)
-    RETURNING id, tenant_id, ledger_id, code, name, asset_code, type, flags, created_at
+    RETURNING id, tenant_id, ledger_id, code, name, asset_code, type, flags, created_at, limit_debits, limit_credits
 ), balance AS (
     INSERT INTO account_balances (account_id, tenant_id, limit_debits, limit_credits)
     SELECT account.id, account.tenant_id, (account.flags & 1) <> 0, (account.flags & 2) <> 0
     FROM account
 )
-SELECT id, tenant_id, ledger_id, code, name, asset_code, type, flags, created_at FROM account
+SELECT id, tenant_id, ledger_id, code, name, asset_code, type, flags, created_at, limit_debits, limit_credits FROM account
 `
 
 type InsertAccountParams struct {
@@ -175,15 +179,17 @@ type InsertAccountParams struct {
 }
 
 type InsertAccountRow struct {
-	ID        uuid.UUID
-	TenantID  uuid.UUID
-	LedgerID  uuid.UUID
-	Code      string
-	Name      string
-	AssetCode string
-	Type      string
-	Flags     int32
-	CreatedAt time.Time
+	ID           uuid.UUID
+	TenantID     uuid.UUID
+	LedgerID     uuid.UUID
+	Code         string
+	Name         string
+	AssetCode    string
+	Type         string
+	Flags        int32
+	CreatedAt    time.Time
+	LimitDebits  bool
+	LimitCredits bool
 }
 
 // InsertAccount inserts an account and its balance row in one statement, so
@@ -211,6 +217,8 @@ func (q *Queries) InsertAccount(ctx context.Context, arg InsertAccountParams) (I
 		&i.Type,
 		&i.Flags,
 		&i.CreatedAt,
+		&i.LimitDebits,
+		&i.LimitCredits,
 	)
 	return i, err
 }
@@ -230,13 +238,13 @@ WITH input AS (
     FROM input
     ORDER BY input.code
     ON CONFLICT (ledger_id, code) DO NOTHING
-    RETURNING id, tenant_id, ledger_id, code, name, asset_code, type, flags, created_at
+    RETURNING id, tenant_id, ledger_id, code, name, asset_code, type, flags, created_at, limit_debits, limit_credits
 ), balance AS (
     INSERT INTO account_balances (account_id, tenant_id, limit_debits, limit_credits)
     SELECT account.id, account.tenant_id, (account.flags & 1) <> 0, (account.flags & 2) <> 0
     FROM account
 )
-SELECT id, tenant_id, ledger_id, code, name, asset_code, type, flags, created_at FROM account
+SELECT id, tenant_id, ledger_id, code, name, asset_code, type, flags, created_at, limit_debits, limit_credits FROM account
 `
 
 type InsertAccountsParams struct {
@@ -250,15 +258,17 @@ type InsertAccountsParams struct {
 }
 
 type InsertAccountsRow struct {
-	ID        uuid.UUID
-	TenantID  uuid.UUID
-	LedgerID  uuid.UUID
-	Code      string
-	Name      string
-	AssetCode string
-	Type      string
-	Flags     int32
-	CreatedAt time.Time
+	ID           uuid.UUID
+	TenantID     uuid.UUID
+	LedgerID     uuid.UUID
+	Code         string
+	Name         string
+	AssetCode    string
+	Type         string
+	Flags        int32
+	CreatedAt    time.Time
+	LimitDebits  bool
+	LimitCredits bool
 }
 
 // InsertAccounts inserts many accounts of one ledger, each with its balance
@@ -300,6 +310,8 @@ func (q *Queries) InsertAccounts(ctx context.Context, arg InsertAccountsParams) 
 			&i.Type,
 			&i.Flags,
 			&i.CreatedAt,
+			&i.LimitDebits,
+			&i.LimitCredits,
 		); err != nil {
 			return nil, err
 		}

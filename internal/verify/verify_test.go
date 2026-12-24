@@ -16,6 +16,7 @@ import (
 	"github.com/pixmania2/bahi/internal/ledger"
 	"github.com/pixmania2/bahi/internal/money"
 	"github.com/pixmania2/bahi/internal/store"
+	"github.com/pixmania2/bahi/internal/store/db"
 	"github.com/pixmania2/bahi/internal/testdb"
 )
 
@@ -43,7 +44,7 @@ func newBooks(t *testing.T) *books {
 	}
 	b := &books{t: t, s: s, tenant: testdb.NewTenant(t), accounts: map[string]uuid.UUID{}}
 	for _, a := range []money.Asset{{Code: "INR", Kind: "currency", Scale: 2}, {Code: "SHARE", Kind: "security"}} {
-		if _, err := s.CreateAsset(ctx, b.tenant, a); err != nil {
+		if _, err := s.CreateAsset(ctx, b.setupKey(a.Code), a, into(new(db.Asset))); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -67,17 +68,20 @@ func newBooks(t *testing.T) *books {
 // of which 2000 has limited debits, and 5000 and 5100 in SHARE.
 func (b *books) newLedger(name string) uuid.UUID {
 	b.t.Helper()
-	l, _, err := b.s.CreateLedger(context.Background(), b.tenant, name, nil)
-	if err != nil {
+	var (
+		l        store.NewLedger
+		accounts []store.Account
+	)
+	if _, err := b.s.CreateLedger(context.Background(), b.setupKey(name), name, nil, into(&l)); err != nil {
 		b.t.Fatal(err)
 	}
-	accounts, err := b.s.CreateAccounts(context.Background(), b.tenant, l.ID, []ledger.AccountSpec{
+	_, err := b.s.CreateAccounts(context.Background(), b.setupKey(name+" accounts"), l.ID, []ledger.AccountSpec{
 		{Code: "1000", Name: "Bank", Type: "asset", Asset: "INR"},
 		{Code: "2000", Name: "Wallet", Type: "liability", Asset: "INR", Flags: ledger.DebitsMustNotExceedCredits},
 		{Code: "4000", Name: "Cost", Type: "expense", Asset: "INR"},
 		{Code: "5000", Name: "Holding", Type: "asset", Asset: "SHARE"},
 		{Code: "5100", Name: "Depository", Type: "liability", Asset: "SHARE"},
-	})
+	}, into(&accounts))
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -87,6 +91,17 @@ func (b *books) newLedger(name string) uuid.UUID {
 		}
 	}
 	return l.ID
+}
+
+// into returns a renderer that keeps what was created in dst.
+func into[T any](dst *T) store.Renderer[T] {
+	return store.Renderer[T]{
+		Created: func(created T) (store.Response, error) {
+			*dst = created
+			return store.Response{Status: 201, Body: []byte(`{}`)}, nil
+		},
+		Failure: func(error) (store.Response, bool) { return store.Response{}, false },
+	}
 }
 
 func leg(code string, d ledger.Direction, amount int64) ledger.LineInput {
@@ -105,6 +120,12 @@ func date(s string) ledger.Date {
 func (b *books) key() store.Idempotency {
 	b.keys++
 	return store.Idempotency{Tenant: b.tenant, Key: fmt.Sprintf("key-%d", b.keys)}
+}
+
+// setupKey is the key for creating what name says. It is apart from key, so
+// that key-1 belongs to the first entry.
+func (b *books) setupKey(name string) store.Idempotency {
+	return store.Idempotency{Tenant: b.tenant, Key: "setup " + name}
 }
 
 // id runs a mutation and returns the id of the entry it created.
@@ -174,6 +195,33 @@ func TestCleanLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !r.Clean || r.Entries != 9 || len(r.Checks) != len(checks) {
+		t.Errorf("report = %+v", r)
+	}
+}
+
+// Purging the idempotency keys (`bahi purge`) breaks no invariant.
+func TestCleanAfterPurge(t *testing.T) {
+	b := newBooks(t)
+	ctx := context.Background()
+	aged, err := testdb.Pool(t, testdb.Superuser).Exec(ctx, `update idempotency_keys
+		set created_at = created_at - interval '8 days', lease_until = lease_until - interval '8 days'
+		where tenant_id = $1`, b.tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(ctx, testdb.URL(t, testdb.Maint))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if n, err := store.PurgeKeys(ctx, conn); err != nil || n == 0 || n != aged.RowsAffected() {
+		t.Fatalf("purged %d keys, %v; want %d", n, err, aged.RowsAffected())
+	}
+	r, err := Run(ctx, testdb.Pool(t, testdb.Verify), b.tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Clean || r.Entries != 9 {
 		t.Errorf("report = %+v", r)
 	}
 }
@@ -464,6 +512,80 @@ func TestTenantFilter(t *testing.T) {
 	for tenant, want := range map[uuid.UUID]bool{healthy.tenant: true, damaged.tenant: false, uuid.Nil: false} {
 		if r, err := run(ctx, tx, tenant); err != nil || r.Clean != want {
 			t.Errorf("tenant %s: clean %v, %v; want %v", tenant, r.Clean, err, want)
+		}
+	}
+}
+
+// With one tenant given, every table that has a usable index is read through
+// it, and no join is a nested loop. The outbox has no such index and is read in
+// full (see oneTenant).
+//
+// The test looks at the query plans. The tables are small here, and
+// PostgreSQL would rather read a small table in full, so that is switched off.
+func TestReadsOneTenant(t *testing.T) {
+	b := newBooks(t)
+	ctx := context.Background()
+	tx, err := testdb.Pool(t, testdb.Verify).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// This run is here for the settings it leaves in the transaction.
+	if _, err := run(ctx, tx, b.tenant); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `SET LOCAL enable_seqscan = off`); err != nil {
+		t.Fatal(err)
+	}
+
+	type node struct {
+		Type        string `json:"Node Type"`
+		Relation    string `json:"Relation Name"`
+		IndexCond   string `json:"Index Cond"`
+		RecheckCond string `json:"Recheck Cond"` // of a bitmap scan
+		Filter      string
+		Plans       []node
+	}
+	with, args := scope(b.tenant)
+	for _, c := range checks {
+		sql, err := queries.ReadFile(fmt.Sprintf("queries/%02d.sql", c.invariant))
+		if err != nil {
+			t.Fatal(err)
+		}
+		statements := []string{string(sql)}
+		if c.invariant == 8 {
+			statements = append(statements, hashRows)
+		}
+		for _, sql := range statements {
+			var plan []struct{ Plan node }
+			if err := tx.QueryRow(ctx, "EXPLAIN (FORMAT JSON) "+with+"SELECT * FROM ("+sql+") AS q", args...).Scan(&plan); err != nil {
+				t.Fatalf("check %d: %v", c.invariant, err)
+			}
+			scans := 0
+			var walk func(node)
+			walk = func(n node) {
+				for _, child := range n.Plans {
+					walk(child)
+				}
+				if n.Type == "Nested Loop" {
+					t.Errorf("check %d joins with a nested loop", c.invariant)
+				}
+				if n.Relation == "" {
+					return
+				}
+				scans++
+				ok := n.IndexCond != "" || n.RecheckCond != ""
+				if n.Relation == "outbox" || n.Relation == "period_closes" { // one row per close
+					ok = ok || strings.Contains(n.Filter, "tenant_id")
+				}
+				if !ok {
+					t.Errorf("check %d reads %s of every tenant: %+v", c.invariant, n.Relation, n)
+				}
+			}
+			walk(plan[0].Plan)
+			if scans == 0 {
+				t.Errorf("check %d: no table in the plan", c.invariant)
+			}
 		}
 	}
 }

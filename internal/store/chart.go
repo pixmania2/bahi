@@ -16,13 +16,15 @@ import (
 	"github.com/pixmania2/bahi/internal/store/db"
 )
 
-// Errors of the chart operations. The API maps each to a problem type.
-var (
-	// ErrDuplicateAsset: the tenant already registered this asset code.
-	ErrDuplicateAsset = errors.New("store: asset code already registered")
-	// ErrDuplicateLedgerName: the tenant already has a ledger of this name.
-	ErrDuplicateLedgerName = errors.New("store: ledger name already used")
-)
+// ErrDuplicateLedgerName: the tenant already has a ledger of this name.
+var ErrDuplicateLedgerName = errors.New("store: ledger name already used")
+
+// DuplicateAssetError: the tenant already registered this asset code.
+type DuplicateAssetError struct{ Code string }
+
+func (e *DuplicateAssetError) Error() string {
+	return "store: asset code already registered: " + e.Code
+}
 
 // DuplicateAccountCodesError lists the requested account codes that the
 // ledger already uses, in request order.
@@ -62,93 +64,102 @@ type Account struct {
 	Closed bool
 }
 
-// CreateAsset registers an asset for the tenant. It returns
-// ErrDuplicateAsset if the code is taken.
-func (s *Store) CreateAsset(ctx context.Context, tenant uuid.UUID, a money.Asset) (db.Asset, error) {
-	var out db.Asset
-	err := s.InTenantTx(ctx, tenant, func(tx pgx.Tx) error {
-		var err error
-		out, err = db.New(tx).InsertAsset(ctx, db.InsertAssetParams{
+// NewLedger is a ledger that was just created, with its template's accounts.
+type NewLedger struct {
+	db.Ledger
+	Accounts []Account
+}
+
+// Renderer is EntryRenderer for the creation of a T.
+type Renderer[T any] struct {
+	Created func(T) (Response, error)
+	Failure Failure
+}
+
+// create runs insert under the idempotency protocol (mutate). The response is
+// stored without an entry id, because no entry was created.
+func create[T any](ctx context.Context, s *Store, m Idempotency, render Renderer[T],
+	insert func(ctx context.Context, q *db.Queries) (T, error),
+) (Response, error) {
+	return s.mutate(ctx, m, render.Failure, func(ctx context.Context, tx pgx.Tx) (Response, uuid.UUID, error) {
+		created, err := insert(ctx, db.New(tx))
+		if err != nil {
+			return Response{}, uuid.Nil, err
+		}
+		resp, err := render.Created(created)
+		return resp, uuid.Nil, err
+	})
+}
+
+// CreateAsset registers an asset for the tenant. The business failure is
+// *DuplicateAssetError. Errors are those of PostEntry.
+func (s *Store) CreateAsset(ctx context.Context, m Idempotency, a money.Asset, render Renderer[db.Asset]) (Response, error) {
+	return create(ctx, s, m, render, func(ctx context.Context, q *db.Queries) (db.Asset, error) {
+		out, err := q.InsertAsset(ctx, db.InsertAssetParams{
 			Code: a.Code, Kind: string(a.Kind), Scale: int16(a.Scale),
 		})
 		if violatesUnique(err, "assets_pkey") {
-			return ErrDuplicateAsset
+			return db.Asset{}, &DuplicateAssetError{Code: a.Code}
 		}
-		return wrap("insert asset", err)
+		return out, wrap("insert asset", err)
 	})
-	return out, err
 }
 
 // CreateLedger creates a ledger and, if tmpl is not nil, applies the chart
 // template. Everything happens in one transaction, in this order:
 //
-//  1. Insert the ledger. A taken name stops here (ErrDuplicateLedgerName).
+//  1. Insert the ledger. A taken name stops here (ErrDuplicateLedgerName,
+//     the business failure).
 //  2. Register each asset the template needs, unless the tenant has it,
 //     then check that what is registered is what the template expects.
 //  3. Insert the template's accounts with their balance rows.
 //
-// The accounts are returned in template order.
-func (s *Store) CreateLedger(ctx context.Context, tenant uuid.UUID, name string, tmpl *ledger.Template) (db.Ledger, []Account, error) {
-	id, err := uuid.NewV7()
-	if err != nil {
-		return db.Ledger{}, nil, fmt.Errorf("store: new ledger id: %w", err)
-	}
-	var (
-		led      db.Ledger
-		accounts []Account
-	)
-	err = s.InTenantTx(ctx, tenant, func(tx pgx.Tx) error {
-		q := db.New(tx)
-		var err error
-		led, err = q.InsertLedger(ctx, db.InsertLedgerParams{ID: id, Name: name})
+// The accounts are in template order. Errors are those of PostEntry, and
+// *AssetMismatchError, which is not stored under the idempotency key.
+func (s *Store) CreateLedger(ctx context.Context, m Idempotency, name string, tmpl *ledger.Template, render Renderer[NewLedger]) (Response, error) {
+	return create(ctx, s, m, render, func(ctx context.Context, q *db.Queries) (NewLedger, error) {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return NewLedger{}, fmt.Errorf("store: new ledger id: %w", err)
+		}
+		led, err := q.InsertLedger(ctx, db.InsertLedgerParams{ID: id, Name: name})
 		if violatesUnique(err, "ledgers_tenant_id_name_key") {
-			return ErrDuplicateLedgerName
+			return NewLedger{}, ErrDuplicateLedgerName
 		}
 		if err != nil {
-			return wrap("insert ledger", err)
+			return NewLedger{}, wrap("insert ledger", err)
 		}
 		if tmpl == nil {
-			return nil
+			return NewLedger{Ledger: led}, nil
 		}
 		for _, a := range tmpl.Assets() {
 			if err := ensureAsset(ctx, q, a); err != nil {
-				return err
+				return NewLedger{}, err
 			}
 		}
-		accounts, err = insertAccounts(ctx, q, led.ID, tmpl.Accounts)
-		return err
+		accounts, err := insertAccounts(ctx, q, led.ID, tmpl.Accounts)
+		return NewLedger{Ledger: led, Accounts: accounts}, err
 	})
-	if err != nil {
-		return db.Ledger{}, nil, err
-	}
-	return led, accounts, nil
 }
 
 // CreateAccounts creates every account in specs in one ledger, or none.
 // The specs must be well-formed (ledger.AccountSpec.Check) and their codes
-// distinct. The accounts are returned in the order of specs.
+// distinct. The accounts are in the order of specs.
 //
-// Errors: ErrNotFound if the ledger does not exist or belongs to another
-// tenant (row-level security makes the two look the same),
-// *UnknownAssetsError, *DuplicateAccountCodesError.
-func (s *Store) CreateAccounts(ctx context.Context, tenant, ledgerID uuid.UUID, specs []ledger.AccountSpec) ([]Account, error) {
-	var out []Account
-	err := s.InTenantTx(ctx, tenant, func(tx pgx.Tx) error {
-		q := db.New(tx)
+// The business failure is *DuplicateAccountCodesError. Errors are those of
+// PostEntry, and two that are not stored under the idempotency key:
+// ErrNotFound if the ledger does not exist or belongs to another tenant
+// (row-level security makes the two look the same), and *UnknownAssetsError.
+func (s *Store) CreateAccounts(ctx context.Context, m Idempotency, ledgerID uuid.UUID, specs []ledger.AccountSpec, render Renderer[[]Account]) (Response, error) {
+	return create(ctx, s, m, render, func(ctx context.Context, q *db.Queries) ([]Account, error) {
 		if _, err := q.GetLedger(ctx, ledgerID); err != nil {
-			return notFoundOr("get ledger", err)
+			return nil, notFoundOr("get ledger", err)
 		}
 		if err := checkAssetsRegistered(ctx, q, specs); err != nil {
-			return err
+			return nil, err
 		}
-		var err error
-		out, err = insertAccounts(ctx, q, ledgerID, specs)
-		return err
+		return insertAccounts(ctx, q, ledgerID, specs)
 	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 // Ledger returns one of the tenant's ledgers, or ErrNotFound.

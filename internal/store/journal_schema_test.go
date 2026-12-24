@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	contract "github.com/pixmania2/bahi/api"
 	"github.com/pixmania2/bahi/internal/testdb"
 )
 
@@ -373,12 +374,23 @@ func TestPeriodClosesForward(t *testing.T) {
 }
 
 const insertOutbox = `insert into outbox (event_id, tenant_id, topic, partition_key, type, subject, payload)
-	values ($1, $2, 'ledger.entries.v1', 'k', 'ledger.entry.posted.v1', 's', '{}')`
+	values ($1, $2, 'ledger.entries.v1', 'k', 'ledger.entry.posted.v1', 's', $3)`
+
+// exampleEvent returns the contract's example. testdb checks every outbox
+// row, so a row written by hand needs a valid event.
+func exampleEvent(t *testing.T) []byte {
+	t.Helper()
+	event, err := contract.Files.ReadFile("examples/entry-posted.event.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return event
+}
 
 // Acceptance: the application can insert into the outbox but not read it.
 func TestOutboxInsertOnly(t *testing.T) {
 	f := newFixture(t, false)
-	mustExecAs(t, f.tenant, insertOutbox, newID(t), f.tenant)
+	mustExecAs(t, f.tenant, insertOutbox, newID(t), f.tenant, exampleEvent(t))
 	wantCode(t, execAs(t, f.tenant, `select * from outbox`), permissionDenied)
 }
 

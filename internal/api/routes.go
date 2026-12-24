@@ -64,8 +64,14 @@ func (h *handlers) tenant(w http.ResponseWriter, r *http.Request) (uuid.UUID, bo
 	return id, true
 }
 
-// internal logs err and answers 500 without any detail of it.
+// internal logs err and answers 500 without any detail of it, or 503 if the
+// only problem is that no database connection was free.
 func (h *handlers) internal(w http.ResponseWriter, r *http.Request, op string, err error) {
+	if errors.Is(err, store.ErrPoolTimeout) {
+		h.log.WarnContext(r.Context(), "no database connection was free", slog.String("op", op), slog.String("error", err.Error()))
+		problem.WriteBusy(w, r, "The ledger is busy. Nothing was stored. Retry later.")
+		return
+	}
 	h.log.ErrorContext(r.Context(), "request failed", slog.String("op", op), slog.String("error", err.Error()))
 	problem.Write(w, r, problem.Internal, "", nil)
 }

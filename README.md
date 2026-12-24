@@ -1,14 +1,51 @@
 # bahi
 
+Bahi is a multi-tenant double-entry ledger service, written in Go on PostgreSQL 16. It records movements of money and
+securities as immutable, balanced entries and answers one question reliably: what is the balance of this account, and which
+entries produced it? No sequence of concurrent, retried or interrupted requests may create an unbalanced entry, a balance that
+disagrees with the journal, or a second entry for the same idempotency key
+([design §9](docs/design.md#9-correctness) lists the 14 invariants). `bahi verify` checks this against the database.
 
-Double-entry ledger service with bank reconciliation, in Go on PostgreSQL 16. Design: [`docs/design.md`](docs/design.md).
+**What exists today is milestone M1, the ledger core.** Bank reconciliation, publishing events and the third concurrency strategy
+are milestone M2 and are not built.
+
+**All data in this repository is synthetic.** The businesses, people and amounts are invented.
+
+## Status
+
+| Part | State | Evidence |
+|------|-------|----------|
+| Ledgers, assets and accounts, from a chart template | M1, done | [`chart_test.go`](internal/api/chart_test.go) |
+| Entries that balance per asset, checked in the code and again by the database | M1, done | [`property_test.go`](internal/ledger/property_test.go), [`journal_schema_test.go`](internal/store/journal_schema_test.go) |
+| Two-phase entries: reserve, then commit or void | M1, done | [`twophase_test.go`](internal/api/twophase_test.go) |
+| Reversal; the journal is append-only | M1, done | [`reversal_test.go`](internal/api/reversal_test.go), [`privileges_test.go`](internal/store/privileges_test.go) |
+| Period close | M1, done | [`close_test.go`](internal/api/close_test.go) |
+| Idempotent entries and closes: a retry gets the first answer | M1, done | [`entries_test.go`](internal/api/entries_test.go), [`fault_test.go`](tests/fault/fault_test.go) |
+| Balances, balances as of a date, statements | M1, done | [`balances_test.go`](internal/api/balances_test.go) |
+| Tenant isolation by row-level security | M1, done | [`store/tenancy_test.go`](internal/store/tenancy_test.go), [`api/tenancy_test.go`](internal/api/tenancy_test.go) |
+| `bahi verify` | M1, done | [`verify_test.go`](internal/verify/verify_test.go) |
+| Property, concurrency and fault tests | M1, done | [Tests](#tests) |
+| Two concurrency strategies, lock first and serializable | M1, done | [Spec W5-04](docs/specs/W5-04-serializable-strategy.md), [`strategy_test.go`](internal/store/strategy_test.go) |
+| Metrics, traces and a dashboard | M1, done | [`telemetry_test.go`](internal/api/telemetry_test.go) |
+| Benchmark of the two strategies | M1, not published yet | [Design §14](docs/design.md#14-performance-plan) |
+| Events: written to an outbox table with each entry | M1, done | [`posting_test.go`](internal/store/posting_test.go), `verify` check 12 |
+| Events: published to Redpanda | M2, planned | [M2 outline](docs/backlog/M2-outline.md) |
+| Bank reconciliation | M2, planned | [M2 outline](docs/backlog/M2-outline.md) |
+| Optimistic concurrency strategy | M2, planned | [M2 outline](docs/backlog/M2-outline.md) |
+| TigerBeetle as an alternative engine; financial reports; conversion between currencies | Stretch | [Design §2](docs/design.md#non-goals) |
+
+**Benchmark.** No number is published yet. When the first measured run is done, its headline result goes here with its conditions
+and a link to the report. The targets in design §14 are guesses to be tested, not results.
 
 ## Quick start
 
-You need Go, Docker and `psql`. Clone this repository and [`money-stack-platform`](https://github.com/pixmania2/money-stack-platform)
-next to each other, then run in `bahi`:
+You need Go, Docker with Compose, `make` and `psql`. [`money-stack-platform`](https://github.com/pixmania2/money-stack-platform)
+holds the Docker setup and must be next to this repository:
 
 ```bash
+git clone https://github.com/pixmania2/money-stack-platform.git
+git clone https://github.com/pixmania2/bahi.git
+cd bahi
 make up        # PostgreSQL 16 in Docker, on port 5433
 make migrate   # database roles and tables
 make demo      # an invented business, from an empty tenant to a verified ledger
@@ -44,11 +81,36 @@ bahi verify (this tenant)
   clean: 11 checks on 48 entries
 ```
 
-## Build
+## Architecture
+
+Dashed parts are M2.
+
+```mermaid
+flowchart TB
+    C[Producer or client] -->|HTTP JSON + Idempotency-Key| API[api: routing, authentication, errors]
+    API --> L[ledger: validation, balancing, limits, hashing]
+    L --> ST[store: one transaction per mutation]
+    ST --> PG[(PostgreSQL 16<br/>row-level security by tenant)]
+    ST -->|same transaction| OB[(outbox)]
+    V[bahi verify] -->|invariant queries| PG
+    OB -.-> R[relay]
+    R -.->|at least once| RP[[Redpanda]]
+    F[Bank statement] -.-> REC[recon: import, match, breaks]
+    REC -.->|reads ledger lines| ST
+    classDef m2 stroke-dasharray: 5 5
+    class R,RP,F,REC m2
+```
+
+- [Design document](docs/design.md): data model, API, key flows, failure modes, threat model, test strategy.
+- [Decision records (ADRs)](docs/adr/README.md): nine accepted decisions with the options that were considered.
+- [API and event contract](api/README.md): OpenAPI and JSON Schema, still a draft. `api/` is a pinned, read-only copy; the source is in the platform repository.
+- [Backlog](docs/backlog/README.md): the issues of M1, and the [outline of M2](docs/backlog/M2-outline.md).
+
+## Build and run
 
 1. Install Go (any recent version; the pinned toolchain in `go.mod` downloads itself) and Docker.
 2. `make test` runs all tests with the race detector, including database tests that start a PostgreSQL 16 container (Docker must be running); `go test -short ./...` skips the database tests; `make lint` installs the pinned golangci-lint into `./bin` and runs it.
-3. `go run ./cmd/bahi --help` lists the sub-commands (`serve`, `relay`, `verify`, `admin`).
+3. `go run ./cmd/bahi --help` lists the sub-commands (`serve`, `relay`, `verify`, `purge`, `admin`).
 4. `make up` starts Postgres from `../money-stack-platform` (override with `PLATFORM_DIR=...`).
 5. `make migrate` creates the database roles (`deploy/bootstrap.sql`, needs `psql`) and runs the goose migrations as `bahi_owner`; it is safe to run again.
 6. `make generate` regenerates the typed queries in `internal/store/db` from `internal/store/queries/*.sql` with the pinned sqlc; CI fails if the committed code is stale (`make sqlc-check`).
@@ -71,6 +133,9 @@ bahi verify (this tenant)
 13. `make verify` checks the ledger invariants of [design §9](docs/design.md) on the whole database and prints the rows that
    break one. It only reads, and it is safe to run while the API is serving. `./bin/bahi verify --tenant <id>` checks one tenant and
    `--json` prints the report as JSON. Exit code: 0 clean, 2 violations found, 1 the checks could not run.
+14. `make purge` deletes the idempotency keys of every tenant that were last claimed more than 7 days ago. Nothing runs it by itself: on
+   a server, schedule `bahi purge` once a day, for example with cron, and set `BAHI_MAINT_DATABASE_URL`. It is safe to run while the
+   API is serving, and safe to stop and run again.
 
 ## Metrics, traces and dashboard
 
@@ -136,3 +201,24 @@ reversing an entry. Then it sends the same request again with the same `Idempote
 - **Lost response after `COMMIT`:** the test closes the client's connection. The retry must get the stored response back.
 - Every push runs each case once. `.github/workflows/nightly.yml` runs `go test ./tests/fault -race -count=20`.
 - The tests act through `store.Hooks` (`internal/store/hooks.go`), which the service never sets.
+
+## Limitations
+
+The full list, with what would be done about each, is in [design §16](docs/design.md#16-limitations-and-future-work).
+
+- **One PostgreSQL primary.** No failover, and one machine's write capacity.
+- **A busy account is serial.** Entries on the same account wait for each other, so its throughput is bounded by how fast one commit is.
+- **Tenants share one database** ([ADR-0010](docs/adr/0010-tenancy-and-row-level-security.md)). Row-level security keeps their data apart. It
+  does not keep one tenant's load from slowing another, and a database superuser sees everything.
+- **Events are not published.** They wait in the outbox table until the M2 relay exists.
+- **Nothing schedules the purge of idempotency keys.** `bahi purge` deletes keys older than 7 days, but an operator has to run it, for
+  example from cron.
+- **A closed period cannot be re-opened**, a pending entry does not expire, and it is committed in full or voided.
+- **An effective date is not compared with today.** A client's mistake can date an entry years away.
+- **Authentication is static API keys**, created and revoked by an operator command.
+- **The chart template marks no account `SYSTEM_ONLY`.** In a ledger made from it, any key with `ledger:write` can post to the tax and
+  stock accounts.
+
+## Licence
+
+[Apache License 2.0](LICENSE).

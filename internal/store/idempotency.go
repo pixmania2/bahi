@@ -185,10 +185,17 @@ func (s *Store) release(ctx context.Context, m Idempotency, token uuid.UUID) err
 	// went away. WithoutCancel keeps its values but not its cancellation.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
 	defer cancel()
-	return s.InTenantTx(ctx, m.Tenant, func(tx pgx.Tx) error {
+	err := s.InTenantTx(ctx, m.Tenant, func(tx pgx.Tx) error {
 		return wrap("release idempotency key",
 			db.New(tx).ReleaseKey(ctx, db.ReleaseKeyParams{Key: m.Key, LeaseToken: token}))
 	})
+	if errors.Is(err, ErrPoolTimeout) {
+		// ErrPoolTimeout promises that nothing was stored. That is true of
+		// this clean-up, not of the attempt before it, whose commit may have
+		// lost its answer. %v keeps the text and drops the promise.
+		return fmt.Errorf("store: release idempotency key: %v", err)
+	}
+	return err
 }
 
 // timeoutOr marks a cancelled wait as ErrLockTimeout and leaves other errors
