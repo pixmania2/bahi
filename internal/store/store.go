@@ -16,6 +16,10 @@ import (
 
 // Default timeouts for every transaction InTenantTx opens.
 const (
+	// DefaultAcquireTimeout is how long a caller may wait for a connection
+	// from the pool. It equals the lock timeout: both mean "the ledger is
+	// busy", and both answer 503.
+	DefaultAcquireTimeout = 5 * time.Second
 	// DefaultLockTimeout is how long a statement may wait for a row lock
 	// before PostgreSQL cancels it (owner decision T1 in the W3-01 spec).
 	DefaultLockTimeout = 5 * time.Second
@@ -25,9 +29,10 @@ const (
 	DefaultStatementTimeout = 10 * time.Second
 )
 
-// Config holds the per-transaction settings. A zero field means "use the
+// Config holds the settings of a Store. A zero field means "use the
 // default".
 type Config struct {
+	AcquireTimeout   time.Duration
 	LockTimeout      time.Duration
 	StatementTimeout time.Duration
 	// Lease is how long an attempt holds an idempotency key (DefaultLease).
@@ -47,6 +52,10 @@ type Config struct {
 // early gives a clear error instead of an empty result.
 var ErrNoTenant = errors.New("store: tenant id is required")
 
+// ErrPoolTimeout: no database connection became free in time. The transaction
+// that needed it never began, so it stored nothing.
+var ErrPoolTimeout = errors.New("store: timed out waiting for a database connection")
+
 // Store is the only code allowed to open database transactions. Everything
 // that reads or writes tenant data goes through InTenantTx, so the tenant
 // setting can never be forgotten.
@@ -60,6 +69,9 @@ type Store struct {
 // New returns a Store over pool. The pool must log in as bahi_app, the role
 // that row-level security applies to.
 func New(pool *pgxpool.Pool, cfg Config) (*Store, error) {
+	if cfg.AcquireTimeout == 0 {
+		cfg.AcquireTimeout = DefaultAcquireTimeout
+	}
 	if cfg.LockTimeout == 0 {
 		cfg.LockTimeout = DefaultLockTimeout
 	}
@@ -85,6 +97,9 @@ func New(pool *pgxpool.Pool, cfg Config) (*Store, error) {
 	if !ok {
 		return nil, fmt.Errorf("store: unknown concurrency strategy %q, want one of: %s", cfg.Strategy, strategyNames())
 	}
+	if cfg.AcquireTimeout < 0 {
+		return nil, fmt.Errorf("store: the acquire timeout must not be negative (%v)", cfg.AcquireTimeout)
+	}
 	if cfg.Lease < 0 {
 		return nil, fmt.Errorf("store: the lease must not be negative (%v)", cfg.Lease)
 	}
@@ -102,7 +117,7 @@ func New(pool *pgxpool.Pool, cfg Config) (*Store, error) {
 // Mutations of the journal use withStrategy instead.
 //
 // Steps, in order:
-//  1. Begin the transaction.
+//  1. Take a connection, or give up with ErrPoolTimeout. Begin the transaction.
 //  2. In one statement, set app.tenant_id, lock_timeout and
 //     statement_timeout with set_config(..., true). The true makes each
 //     setting transaction-local: PostgreSQL drops it at COMMIT or ROLLBACK,
@@ -132,7 +147,15 @@ func (s *Store) inTenantTx(ctx context.Context, tenantID uuid.UUID, opts pgx.TxO
 		return ErrNoTenant
 	}
 
-	tx, err := s.pool.BeginTx(ctx, opts)
+	conn, err := s.acquire(ctx)
+	if err != nil {
+		return err
+	}
+	// Deferred functions run last to first, so the connection goes back to
+	// the pool after the rollback below.
+	defer conn.Release()
+
+	tx, err := conn.BeginTx(ctx, opts)
 	if err != nil {
 		return fmt.Errorf("store: begin: %w", err)
 	}
@@ -158,6 +181,26 @@ func (s *Store) inTenantTx(ctx context.Context, tenantID uuid.UUID, opts pgx.TxO
 		return fmt.Errorf("store: commit: %w", err)
 	}
 	return nil
+}
+
+// acquire takes a connection from the pool. The caller must release it.
+//
+// The time limit covers only the wait. It ends when acquire returns, so it
+// does not cut short the work that follows on the connection.
+func (s *Store) acquire(ctx context.Context) (*pgxpool.Conn, error) {
+	waitCtx, cancel := context.WithTimeout(ctx, s.cfg.AcquireTimeout)
+	defer cancel()
+	conn, err := s.pool.Acquire(waitCtx)
+	if err == nil {
+		return conn, nil
+	}
+	// waitCtx also ends when ctx does: the client left, or the caller set a
+	// shorter limit. Only our own limit means that the pool is too busy.
+	if ctx.Err() == nil && errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
+		s.cfg.Telemetry.AcquireTimedOut(ctx)
+		return nil, fmt.Errorf("%w: %w", ErrPoolTimeout, err)
+	}
+	return nil, fmt.Errorf("store: acquire connection: %w", err)
 }
 
 // millis formats d as a PostgreSQL duration in milliseconds, e.g. "5000ms".

@@ -11,8 +11,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pixmania2/bahi/internal/store"
 	"github.com/pixmania2/bahi/internal/testdb"
@@ -242,6 +244,40 @@ func TestLookupErrorIs500(t *testing.T) {
 	wantProblem(t, rec, http.StatusInternalServerError, "internal")
 	if strings.Contains(logs.String(), key) {
 		t.Errorf("log contains the key")
+	}
+}
+
+// No free database connection is a 503 with Retry-After: the key was never
+// looked at, so the client should ask again.
+func TestLookupPoolTimeoutIs503(t *testing.T) {
+	cfg := testdb.PoolConfig(t, testdb.App)
+	cfg.MaxConns = 1
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	held, err := pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release() // before pool.Close, which waits for it
+	s, err := store.New(pool, store.Config{AcquireTimeout: 50 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := NewKeyAuthenticator(s, testPepper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := GenerateKey()
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Header.Set("Authorization", "Bearer "+key)
+	rec := httptest.NewRecorder()
+	Middleware(a, slog.New(slog.DiscardHandler))(http.NotFoundHandler()).ServeHTTP(rec, r)
+	wantProblem(t, rec, http.StatusServiceUnavailable, "retry-exhausted")
+	if got := rec.Header().Get("Retry-After"); got != "1" {
+		t.Errorf("Retry-After = %q, want 1", got)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 
 	"github.com/pixmania2/bahi/internal/api/problem"
 	"github.com/pixmania2/bahi/internal/api/reqinfo"
+	"github.com/pixmania2/bahi/internal/store"
 )
 
 // contextKey is unexported so no other package can read or overwrite the
@@ -31,8 +32,9 @@ const unauthenticatedDetail = "Missing or invalid API key."
 
 // Middleware authenticates every request with a. On success the next
 // handler runs with the Principal in the request context. Otherwise it
-// answers 401 unauthenticated (or 500 internal when authentication could
-// not be decided) and next does not run.
+// answers 401 unauthenticated and next does not run. If authentication could
+// not be decided it answers 500 internal, or 503 if no database connection was
+// free.
 //
 // It logs the reason for a failure, never the key or the header.
 func Middleware(a Authenticator, log *slog.Logger) func(http.Handler) http.Handler {
@@ -44,6 +46,11 @@ func Middleware(a Authenticator, log *slog.Logger) func(http.Handler) http.Handl
 				if errors.As(err, &ue) {
 					log.InfoContext(r.Context(), "authentication failed", slog.String("reason", ue.Reason))
 					writeUnauthenticated(w, r)
+					return
+				}
+				if errors.Is(err, store.ErrPoolTimeout) {
+					log.WarnContext(r.Context(), "no database connection was free", slog.String("op", "authenticate"), slog.String("error", err.Error()))
+					problem.WriteBusy(w, r, "The ledger is busy. Nothing was stored. Retry later.")
 					return
 				}
 				log.ErrorContext(r.Context(), "authentication error", slog.String("error", err.Error()))

@@ -3,6 +3,7 @@ package store
 import (
 	"bufio"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -27,14 +28,10 @@ var poolCall = regexp.MustCompile(
 
 // allowedPoolCalls lists the lines that may match, by file and trimmed text.
 var allowedPoolCalls = map[string][]string{
-	// The one place a transaction is opened.
+	// The one place a connection is taken. Its two callers are checked by
+	// TestOnlyTwoCallersOfAcquire.
 	"internal/store/store.go": {
-		"tx, err := s.pool.BeginTx(ctx, opts)",
-	},
-	// The API key lookup runs before the tenant is known (W2-01). api_keys
-	// has no RLS and bahi_app may only SELECT it.
-	"internal/store/apikeys.go": {
-		"k, err := db.New(s.pool).APIKeyByHash(ctx, keyHash)",
+		"conn, err := s.pool.Acquire(waitCtx)",
 	},
 }
 
@@ -94,6 +91,33 @@ func TestOnlyInTenantTxUsesThePool(t *testing.T) {
 				t.Errorf("allow-listed line not found in %s: %s", file, line)
 			}
 		}
+	}
+}
+
+// acquire hands out a connection with no tenant on it, so only two functions
+// may call it: inTenantTx, which sets the tenant, and the API key lookup,
+// which runs before the tenant is known (W2-01; api_keys has no RLS and
+// bahi_app may only SELECT it).
+func TestOnlyTwoCallersOfAcquire(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(f) // #nosec G304 -- a file of this package
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(src), "s.acquire("); n > 0 {
+			got[f] = n
+		}
+	}
+	if want := map[string]int{"store.go": 1, "apikeys.go": 1}; !maps.Equal(got, want) {
+		t.Errorf("calls of acquire by file: %v, want %v", got, want)
 	}
 }
 
