@@ -122,6 +122,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/RetryExhausted' }
 
   /ledgers/{ledger_id}/close:
     post:
@@ -210,6 +211,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/RetryExhausted' }
 
   /accounts/{account_id}/balance:
     get:
@@ -244,6 +246,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/RetryExhausted' }
 
   /accounts/{account_id}/statement:
     get:
@@ -283,6 +286,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/RetryExhausted' }
 
   /entries:
     post:
@@ -349,6 +353,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/RetryExhausted' }
 
   /entries/{entry_id}/commit:
     post:
@@ -502,7 +507,7 @@ components:
       description: Present and `true` when this response is a stored replay of an earlier outcome (success or business failure).
       schema: { type: string, enum: ['true'] }
     RetryAfter:
-      description: Seconds to wait before retrying with the same Idempotency-Key.
+      description: Seconds to wait before retrying; a `POST` keeps the same Idempotency-Key.
       schema: { type: integer, minimum: 1 }
 
   responses:
@@ -542,7 +547,7 @@ components:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
     RetryExhausted:
-      description: '`retry-exhausted`: safe to retry with the same Idempotency-Key'
+      description: '`retry-exhausted`: the service is busy and nothing was stored. Safe to retry; send a `POST` again with the same Idempotency-Key'
       headers:
         Retry-After: { $ref: '#/components/headers/RetryAfter' }
       content:

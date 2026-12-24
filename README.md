@@ -103,7 +103,7 @@ flowchart TB
 
 - [Design document](docs/design.md): data model, API, key flows, failure modes, threat model, test strategy.
 - [Decision records (ADRs)](docs/adr/README.md): nine accepted decisions with the options that were considered.
-- [API and event contract](https://github.com/pixmania2/money-stack-platform/tree/main/contracts/bahi/v1): OpenAPI and JSON Schema, still a draft.
+- [API and event contract](api/README.md): OpenAPI and JSON Schema, still a draft. `api/` is a pinned, read-only copy; the source is in the platform repository.
 - [Backlog](docs/backlog/README.md): the issues of M1, and the [outline of M2](docs/backlog/M2-outline.md).
 
 ## Build and run

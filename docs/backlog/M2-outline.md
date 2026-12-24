@@ -58,9 +58,9 @@ apply to it. `make demo` gains a statement and its breaks.
 ## Events
 
 **M2-06 · Pinned contract copy and event schema validation** ([design §7.4](../design.md#74-events-adr-0004), Q3 in [§17](../design.md#17-open-questions-for-the-owner)).
-A read-only copy of the platform contract in `bahi/api/`, at a tagged version, and a CI check that the copy matches the tag. Drafts are
-not copied, so the contract must leave draft first. With the schemas at hand, a second CI check validates every event that Bahi
-writes against the CloudEvents schemas. M1 compares events with the contract's fields in Go tests, but does not run the schemas.
+Built in PR 67. `bahi/api/` is a read-only copy of the platform contract at the version named in `api/PIN`, and CI checks that the copy
+matches. The tests validate every event that Bahi writes against the CloudEvents schemas. Left: take the contract out of draft, tag
+it, and pin the tag instead of a commit.
 This comes before the relay, so that a wrong event is found before anyone can receive it.
 
 **M2-07 · Relay** ([design §8.4](../design.md#84-outbox-relay-and-ordering), [§8.3](../design.md#83-failure-in-the-middle), [ADR-0004](../adr/0004-event-publication.md)).
