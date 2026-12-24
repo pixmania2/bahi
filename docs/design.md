@@ -166,7 +166,8 @@ flowchart TB
 | Verify | `internal/verify`, run by `bahi verify` | Run the invariant queries of §9 | Mutate anything |
 | Telemetry | `internal/telemetry` | Every metric and span, in one place (§12) | Take a tenant, an account or an amount as a label |
 
-One binary with four sub-commands: `bahi serve`, `bahi verify`, `bahi admin` (creates tenants and API keys) and
+One binary with five sub-commands: `bahi serve`, `bahi verify`, `bahi purge` (deletes old idempotency keys, §7.1),
+`bahi admin` (creates tenants and API keys) and
 `bahi relay` *(M2; until then it prints "not implemented" and exits 1)*. The relay is a separate mode so
 that it can run under a different database role (§11) and so that the API can scale without multiplying
 relays.
@@ -419,8 +420,8 @@ The key goes through two transactions:
 
 "Same request" means equal SHA-256 over method, route and the canonical re-serialisation of the *validated*
 request, not the raw bytes. The stored response is the body as it was at creation; it does not track later
-state. Keys are to be kept for 7 days and then purged by a maintenance job. The job is not built, so M1 keeps every key;
-only its database role exists (`bahi_maint`, §11). The unique external reference is the second
+state. Keys are kept for 7 days, counted from the last claim, and then purged by `bahi purge`, which a scheduler
+runs as `bahi_maint` (§11). The unique external reference is the second
 line of defence after purge.
 
 ### 7.2 Time
@@ -652,7 +653,7 @@ migrations; an attacker with a stolen API credential; a bug in Bahi itself.
 | `bahi_owner` | Migrations only | Owns all objects | Tables use `FORCE ROW LEVEL SECURITY`, so even the owner is filtered |
 | `bahi_app` | `bahi serve` | `SELECT, INSERT` on ledger tables; `UPDATE` only on `account_balances` and the column `ledgers.closes`; `INSERT` on `outbox`; `SELECT, INSERT, UPDATE` on `idempotency_keys`; `SELECT` on `tenants` and `api_keys`. *(M2)* the recon tables | Subject to RLS |
 | `bahi_relay` | `bahi relay` *(M2)* | `SELECT, UPDATE (published_at), DELETE` on `outbox`; nothing else | `outbox` has no RLS |
-| `bahi_maint` | Purge job *(not built)* | `SELECT, DELETE` on `idempotency_keys`; nothing else | `BYPASSRLS`, which is safe only because the grant is one table |
+| `bahi_maint` | `bahi purge` | `SELECT, DELETE` on `idempotency_keys`; nothing else | `BYPASSRLS`, which is safe only because the grant is one table |
 | `bahi_verify` | `bahi verify` | `SELECT` everywhere | `BYPASSRLS`; read-only |
 
 The policy on every tenant table is `tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid`.
@@ -821,7 +822,7 @@ compared against.
 | No hash chain | A privileged database user could rewrite a row *and* its hash | Per-ledger chain or periodic Merkle root published outside the database |
 | As-of balance reads lines | Cost grows with the number of lines after the date | Snapshot totals at each period close and read forward from the snapshot |
 | Creating assets, ledgers and accounts does not replay by key (§7.1) | A retry after a success answers `409 duplicate-code` | Store the key for these requests too |
-| Idempotency keys are never purged | The table grows; keys are remembered longer than the promised 7 days | The purge job, as `bahi_maint` |
+| Nothing in Bahi schedules `bahi purge` | Until an operator schedules it, the key table grows and keys are remembered longer than 7 days | Run it from cron or a platform scheduler |
 | Outbox rows are written but not published | No consumer sees an event until the relay exists *(M2)* | The relay of §8.4 |
 | `SYSTEM_ONLY` is stored but not enforced | Any key with `ledger:write` can post to such an account | Check the `ledger:system` scope when posting |
 | All tenants share one database (ADR-0010) | No performance isolation; a database superuser sees every tenant | Separate databases for tenants that need it |

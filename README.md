@@ -110,7 +110,7 @@ flowchart TB
 
 1. Install Go (any recent version; the pinned toolchain in `go.mod` downloads itself) and Docker.
 2. `make test` runs all tests with the race detector, including database tests that start a PostgreSQL 16 container (Docker must be running); `go test -short ./...` skips the database tests; `make lint` installs the pinned golangci-lint into `./bin` and runs it.
-3. `go run ./cmd/bahi --help` lists the sub-commands (`serve`, `relay`, `verify`, `admin`).
+3. `go run ./cmd/bahi --help` lists the sub-commands (`serve`, `relay`, `verify`, `purge`, `admin`).
 4. `make up` starts Postgres from `../money-stack-platform` (override with `PLATFORM_DIR=...`).
 5. `make migrate` creates the database roles (`deploy/bootstrap.sql`, needs `psql`) and runs the goose migrations as `bahi_owner`; it is safe to run again.
 6. `make generate` regenerates the typed queries in `internal/store/db` from `internal/store/queries/*.sql` with the pinned sqlc; CI fails if the committed code is stale (`make sqlc-check`).
@@ -133,6 +133,9 @@ flowchart TB
 13. `make verify` checks the ledger invariants of [design §9](docs/design.md) on the whole database and prints the rows that
    break one. It only reads, and it is safe to run while the API is serving. `./bin/bahi verify --tenant <id>` checks one tenant and
    `--json` prints the report as JSON. Exit code: 0 clean, 2 violations found, 1 the checks could not run.
+14. `make purge` deletes the idempotency keys of every tenant that were last claimed more than 7 days ago. Nothing runs it by itself: on
+   a server, schedule `bahi purge` once a day, for example with cron, and set `BAHI_MAINT_DATABASE_URL`. It is safe to run while the
+   API is serving, and safe to stop and run again.
 
 ## Metrics, traces and dashboard
 
@@ -210,7 +213,8 @@ The full list, with what would be done about each, is in [design §16](docs/desi
 - **Events are not published.** They wait in the outbox table until the M2 relay exists.
 - **Creating assets, ledgers and accounts is not replayed.** A retry after a success answers `409 duplicate-code`. Nothing is created twice
   ([design §7.1](docs/design.md#71-idempotency-adr-0003-option-b)).
-- **Idempotency keys are never purged.** The purge after 7 days is designed, not built.
+- **Nothing schedules the purge of idempotency keys.** `bahi purge` deletes keys older than 7 days, but an operator has to run it, for
+  example from cron.
 - **A closed period cannot be re-opened**, a pending entry does not expire, and it is committed in full or voided.
 - **An effective date is not compared with today.** A client's mistake can date an entry years away.
 - **Authentication is static API keys**, created and revoked by an operator command.

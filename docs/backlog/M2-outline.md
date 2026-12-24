@@ -89,7 +89,7 @@ runs. The outbox insert must still follow the balance updates, or the event orde
 Found while closing M1. The original M2 list had none of them.
 
 **M2-11 · Purge of idempotency keys** ([design §7.1](../design.md#71-idempotency-adr-0003-option-b), [§11](../design.md#11-security-and-threat-model)).
-Keys are promised for 7 days, but nothing deletes them, so the table only grows. A `bahi` sub-command, run on a schedule, deletes older
+*Built: `bahi purge`.* Keys are promised for 7 days, but in M1 nothing deletes them, so the table only grows. A `bahi` sub-command, run on a schedule, deletes older
 keys in small batches as `bahi_maint`, the role that exists for this. A test shows that a key younger than 7 days is never deleted, and
 that `bahi verify` stays clean after a purge.
 
