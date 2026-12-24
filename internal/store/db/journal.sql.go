@@ -283,7 +283,7 @@ func (q *Queries) InsertPeriodClose(ctx context.Context, arg InsertPeriodClosePa
 }
 
 const resolveAccounts = `-- name: ResolveAccounts :many
-SELECT id, tenant_id, ledger_id, code, name, asset_code, type, flags, created_at FROM accounts
+SELECT id, tenant_id, ledger_id, code, name, asset_code, type, flags, created_at, limit_debits, limit_credits FROM accounts
 WHERE ledger_id = $1 AND (id = ANY($2::uuid[]) OR code = ANY($3::text[]))
 `
 
@@ -313,6 +313,8 @@ func (q *Queries) ResolveAccounts(ctx context.Context, arg ResolveAccountsParams
 			&i.Type,
 			&i.Flags,
 			&i.CreatedAt,
+			&i.LimitDebits,
+			&i.LimitCredits,
 		); err != nil {
 			return nil, err
 		}

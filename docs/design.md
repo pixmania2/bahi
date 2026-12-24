@@ -195,8 +195,11 @@ assets         (tenant_id, code text, kind text check (kind in ('currency','secu
 
 accounts       (id uuid pk, tenant_id, ledger_id, code text, name text, asset_code text,
                 type text check (type in ('asset','liability','equity','income','expense')),
-                flags int not null default 0, created_at,
+                flags int not null default 0 check (flags between 0 and 7), created_at,
+                limit_debits  boolean generated always as ((flags & 1) <> 0) stored,
+                limit_credits boolean generated always as ((flags & 2) <> 0) stored,
                 unique (ledger_id, code), unique (tenant_id, id),
+                unique (tenant_id, id, limit_debits, limit_credits),    -- target of the key from account_balances
                 foreign key (tenant_id, ledger_id)  references ledgers (tenant_id, id),
                 foreign key (tenant_id, asset_code) references assets  (tenant_id, code))
 
@@ -209,6 +212,8 @@ account_balances (account_id uuid pk, tenant_id,
                 limit_credits boolean not null,   -- copy of flag CREDITS_MUST_NOT_EXCEED_DEBITS
                 closed boolean not null default false,
                 version bigint not null default 0,
+                foreign key (tenant_id, account_id, limit_debits, limit_credits)
+                  references accounts (tenant_id, id, limit_debits, limit_credits),
                 check (not limit_debits  or debits_posted  + debits_pending  <= credits_posted),
                 check (not limit_credits or credits_posted + credits_pending <= debits_posted))
 ```
@@ -226,7 +231,8 @@ Points that matter:
   (`docs/specs/W5-04-serializable-strategy.md`).
 - **Flags are immutable** after creation: `DEBITS_MUST_NOT_EXCEED_CREDITS`, `CREDITS_MUST_NOT_EXCEED_DEBITS`,
   `SYSTEM_ONLY`. The two limit flags are copied to `account_balances` so that a `CHECK` constraint can
-  enforce them. The check counts pending amounts on the limited side, so a reservation cannot be overdrawn
+  enforce them, and a foreign key that includes them keeps the copies equal to the flags
+  (migration 00006). The check counts pending amounts on the limited side, so a reservation cannot be overdrawn
   either. Closing an account is state (`closed`), not a flag.
 - **Composite foreign keys include `tenant_id`.** Foreign-key checks run with the table owner's rights and
   ignore RLS. Without `tenant_id` in the key, tenant A could reference tenant B's account by guessing its id
