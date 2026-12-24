@@ -463,7 +463,7 @@ machine-readable specifics. Rule for status codes: **422** when the request can 
 | `duplicate-code` | 409 | Account code already used in this ledger, or asset code or ledger name already used by this tenant | |
 | `close-not-forward` | 422 | `closed_through` is on or before the current watermark | `closed_through` |
 | `close-in-future` | 409 | `closed_through` is later than today in Asia/Kolkata | `today` |
-| `retry-exhausted` | 503 | A lock wait timed out, or the serializable strategy gave up after its last attempt; safe to retry with the same key | `Retry-After` header |
+| `retry-exhausted` | 503 | A wait for a lock or for a database connection timed out, or the serializable strategy gave up after its last attempt. Any `/v1` operation can answer it; safe to retry with the same key | `Retry-After` header |
 | `internal` | 500 | Anything else. No internals in the body; trace id in `instance` | |
 
 ### 7.4 Events (ADR-0004)
@@ -621,7 +621,7 @@ and fault tests and after every benchmark run; a benchmark result without a clea
 | Deadlock between two postings | Postgres error 40P01 | One transaction aborted | Ordered locking prevents it. It is counted under every strategy. Lock first does not retry it, because it means the ordering has a hole: the request gets a `500` and nothing is stored. Serializable retries it like any conflict |
 | Serialization failure (serializable strategy) | 40001, from a statement or from `COMMIT` | Retry cost | At most 10 attempts with a random wait, then `503 retry-exhausted` (spec W5-04) |
 | Lock wait on a hot account | `lock_timeout`; p99 latency | Latency, then timeouts | `lock_timeout` set per transaction; surface as 503, never hang |
-| Pool exhaustion | Metrics: connections in use, time to get one | Requests queue for a connection | Bounded pool. There is no acquire timeout in M1, so a request waits until a connection is free or its client leaves |
+| Pool exhaustion | Metrics: connections in use, time to get one, waits given up | Requests queue for a connection | Bounded pool; a wait for a connection ends after 5 s with `503 retry-exhausted` |
 | Tenant context not set on a connection | Policy evaluates to no rows or an error | Request fails closed | Tenant set with a transaction-local setting inside the one helper that opens transactions; a test asserts a bare connection sees nothing |
 | Unbalanced entry reaches the database (domain bug) | Deferred trigger raises at commit | Request fails, nothing stored | Fix the bug; the trigger is the reason it is not an incident |
 | Balance drift | `verify` invariant 3 | Wrong balances | Should be impossible; if seen, stop writes to the ledger and rebuild totals from lines (the journal is the truth) |
@@ -693,7 +693,8 @@ spans are in `internal/telemetry/telemetry.go`.
   as an attribute). `traceparent` is stored on the outbox row and is to be sent as an event header *(M2)*, so that a trace
   continues into consumers.
 - **Metrics:** request duration histogram by route and status; transaction retries by strategy and reason
-  (deadlock, serialization), retries exhausted and deadlocks; lock wait histogram; pool in-use and acquire wait;
+  (deadlock, serialization), retries exhausted and deadlocks; lock wait histogram; pool in-use, acquire wait and
+  acquire timeouts;
   idempotent replays. *(M2)* outbox unpublished count and lag. `bahi verify` reports violations through its output and
   exit code, not as a metric.
 - **Logs:** `log/slog` JSON. One line per request with method, route, status, duration, request id, trace id and

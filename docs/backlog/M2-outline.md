@@ -23,7 +23,7 @@ Issue ids are provisional. "Owner" says what only the owner can write or decide.
 | M2-13 | Enforce `SYSTEM_ONLY` | none | Spec of the rule | §11, §17 (Q12) |
 
 Reconciliation (01 to 05), events (06 to 09), the strategy (10) and the gaps left by M1 (11 to 13) do not depend on each
-other, so they can run in parallel. Recommended first: M2-12, because it is small and the ledger can hang without it, and M2-06,
+other, so they can run in parallel. Recommended first: M2-06,
 because the endpoints of M2-03 to M2-05 change the contract.
 
 ## Reconciliation
@@ -94,8 +94,8 @@ keys in small batches as `bahi_maint`, the role that exists for this. A test sho
 that `bahi verify` stays clean after a purge.
 
 **M2-12 · Timeout for a database connection** ([design §10](../design.md#10-failure-modes)).
-When the pool is empty, a request waits until its client leaves. It should give up after a fixed time and answer `503` with
-`Retry-After`, as a lock timeout does today. Nothing was stored, so the client can retry with the same key.
+Built: when the pool is empty, a request gives up after 5 s and answers `503` with `Retry-After`, as a lock timeout does.
+Nothing was stored, so the client can retry with the same key.
 
 **M2-13 · Enforce `SYSTEM_ONLY`** ([design §11](../design.md#11-security-and-threat-model), Q12 in [§17](../design.md#17-open-questions-for-the-owner)).
 Built, by [its spec](../specs/M2-13-system-only.md): a line on a `SYSTEM_ONLY` account is refused unless the key has the scope
