@@ -27,10 +27,12 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
@@ -63,6 +65,9 @@ const Superuser Role = superuser
 
 // Roles lists every role, in the order above.
 var Roles = []Role{Owner, App, Relay, Maint, Verify}
+
+// MaxConnections is the container's max_connections.
+const MaxConnections = 400
 
 const (
 	dbName        = "bahi"
@@ -117,6 +122,9 @@ func setUp() error {
 		postgres.WithUsername(superuser),
 		postgres.WithPassword(superuser),
 		postgres.BasicWaitStrategies(),
+		// The default of 100 connections is too few for the nightly
+		// concurrency run: 256 workers, one connection each (spec W5-01, R2).
+		testcontainers.WithCmdArgs("-c", "max_connections="+strconv.Itoa(MaxConnections)),
 	)
 	if err != nil {
 		return fmt.Errorf("start %s: %w", Image, err)
@@ -270,4 +278,43 @@ func URL(tb testing.TB, role Role) string {
 		tb.Fatalf("testdb: unknown role %q", role)
 	}
 	return dsn
+}
+
+// NewDatabase creates another database in the same container, runs
+// deploy/bootstrap.sql and every migration in it, and returns the connection
+// string of each role for it. It is for a test that changes the schema, for
+// example by dropping a constraint, which must never happen in the shared
+// database. The roles are the same as in the shared one: roles belong to the
+// whole server. Each name may be used once per container.
+//
+// In -short mode NewDatabase skips the calling test.
+func NewDatabase(tb testing.TB, name string) map[Role]string {
+	tb.Helper()
+	superURL := URL(tb, Superuser) // skips in -short mode, fails without Start
+	ctx := context.Background()
+	super, err := pgxpool.New(ctx, superURL)
+	if err != nil {
+		tb.Fatalf("testdb: connect: %v", err)
+	}
+	defer super.Close()
+	// CREATE DATABASE takes no parameters; pgx.Identifier quotes the name.
+	if _, err := super.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()); err != nil {
+		tb.Fatalf("testdb: create database %s: %v", name, err)
+	}
+	if err := runBootstrap(ctx, name); err != nil {
+		tb.Fatalf("testdb: %v", err)
+	}
+	urls := make(map[Role]string, len(roleURLs))
+	for r, s := range roleURLs {
+		u, err := url.Parse(s)
+		if err != nil {
+			tb.Fatalf("testdb: parse connection string: %v", err)
+		}
+		u.Path = "/" + name
+		urls[r] = u.String()
+	}
+	if _, err := dbmigrate.Up(ctx, urls[Owner]); err != nil {
+		tb.Fatalf("testdb: migrate %s: %v", name, err)
+	}
+	return urls
 }

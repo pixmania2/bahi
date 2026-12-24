@@ -93,7 +93,7 @@ func post(ctx context.Context, q *db.Queries, tenant uuid.UUID, in PostInput) (E
 	for id := range accounts {
 		ids = append(ids, uuid.UUID(id))
 	}
-	before, err := lockBalances(ctx, q, ids)
+	before, err := balanceRows.lock(ctx, q, ids)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -129,7 +129,7 @@ func record(ctx context.Context, q *db.Queries, tenant uuid.UUID, e Entry, moved
 	if err := storeEntry(ctx, q, e, createdBy); err != nil {
 		return err
 	}
-	if err := updateBalances(ctx, q, before, after); err != nil {
+	if err := balanceRows.update(ctx, q, before, after); err != nil {
 		return err
 	}
 	return insertEntryEvent(ctx, q, tenant, e, moved, after, traceparent)

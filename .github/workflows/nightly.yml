@@ -1,13 +1,14 @@
 name: Nightly
 
-# The large budget of the property tests. Every push runs a small one in CI.
+# The large budgets of the property and concurrency tests. Every push runs
+# small ones in CI.
 on:
   schedule:
     - cron: "30 20 * * *" # 02:00 in Asia/Kolkata
   workflow_dispatch:
     inputs:
       seed:
-        description: rapid seed to replay (0 picks a random one)
+        description: seed to replay, for rapid and the concurrency suite (0 picks a random one)
         default: "0"
 
 permissions:
@@ -36,3 +37,20 @@ jobs:
           name: rapid-failure
           path: tests/property/testdata/rapid
           if-no-files-found: ignore
+
+  concurrency:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: concurrency scenarios, large budget
+        # 256 workers, 2 minutes per scenario (spec W5-01, R1). The seed
+        # input replays the requests of a failed run.
+        env:
+          SEED: ${{ inputs.seed || '0' }}
+        run: |
+          go test ./tests/concurrency -race -count=1 -v -timeout 50m \
+            -concurrency.workers=256 -concurrency.duration=2m -concurrency.seed="$SEED"

@@ -45,6 +45,12 @@ jobs:
         run: go vet ./...
       - name: go test
         run: go test ./... -race
+      # Spec W5-01, section 3: the deliberately broken stores must still
+      # compile, and the concurrency suite must catch them.
+      - name: go vet with the racetest tag
+        run: go vet -tags racetest ./...
+      - name: concurrency controls
+        run: go test -tags racetest -race -count=1 -v ./tests/concurrency -run Control
       - name: CLI smoke test
         run: |
           go run ./cmd/bahi --help
