@@ -127,8 +127,11 @@ still unused.
 **E7. Close, then:** `not-found`, `close-not-forward`, `close-in-future`. The last two never apply together, because
 the watermark is never later than today.
 
-**E8. Create accounts:** E2 steps 1 to 4, then `not-found` (ledger), `validation-failed` (asset not registered),
-`duplicate-code`. The key is required, but E2 step 6 does not apply (invariant 6 covers entries and closes only).
+**E8. Create accounts:** E2 (without step 5), then `not-found` (ledger), `validation-failed` (asset not registered),
+`duplicate-code`. Creating an asset or a ledger also starts with E2, then `duplicate-code`; a ledger whose template
+needs an asset that is registered differently is `validation-failed`. As in E2, a success and `duplicate-code` are
+stored under the key, and a 400 or 404 leaves it unused. *(Changed 2026-12-24: creation is replayed, as the contract
+says. Before, the key was required but not used. The owner approves this by merging the pull request.)*
 
 **E9. Accounts with `SYSTEM_ONLY`:** `forbidden` can also come later than E2 step 3, once the accounts are known: in E3
 after step 2, and in E4, E5 and E6 right after `not-found`. Like the other `403`, it is not stored

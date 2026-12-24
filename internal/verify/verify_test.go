@@ -16,6 +16,7 @@ import (
 	"github.com/pixmania2/bahi/internal/ledger"
 	"github.com/pixmania2/bahi/internal/money"
 	"github.com/pixmania2/bahi/internal/store"
+	"github.com/pixmania2/bahi/internal/store/db"
 	"github.com/pixmania2/bahi/internal/testdb"
 )
 
@@ -43,7 +44,7 @@ func newBooks(t *testing.T) *books {
 	}
 	b := &books{t: t, s: s, tenant: testdb.NewTenant(t), accounts: map[string]uuid.UUID{}}
 	for _, a := range []money.Asset{{Code: "INR", Kind: "currency", Scale: 2}, {Code: "SHARE", Kind: "security"}} {
-		if _, err := s.CreateAsset(ctx, b.tenant, a); err != nil {
+		if _, err := s.CreateAsset(ctx, b.setupKey(a.Code), a, into(new(db.Asset))); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -67,17 +68,20 @@ func newBooks(t *testing.T) *books {
 // of which 2000 has limited debits, and 5000 and 5100 in SHARE.
 func (b *books) newLedger(name string) uuid.UUID {
 	b.t.Helper()
-	l, _, err := b.s.CreateLedger(context.Background(), b.tenant, name, nil)
-	if err != nil {
+	var (
+		l        store.NewLedger
+		accounts []store.Account
+	)
+	if _, err := b.s.CreateLedger(context.Background(), b.setupKey(name), name, nil, into(&l)); err != nil {
 		b.t.Fatal(err)
 	}
-	accounts, err := b.s.CreateAccounts(context.Background(), b.tenant, l.ID, []ledger.AccountSpec{
+	_, err := b.s.CreateAccounts(context.Background(), b.setupKey(name+" accounts"), l.ID, []ledger.AccountSpec{
 		{Code: "1000", Name: "Bank", Type: "asset", Asset: "INR"},
 		{Code: "2000", Name: "Wallet", Type: "liability", Asset: "INR", Flags: ledger.DebitsMustNotExceedCredits},
 		{Code: "4000", Name: "Cost", Type: "expense", Asset: "INR"},
 		{Code: "5000", Name: "Holding", Type: "asset", Asset: "SHARE"},
 		{Code: "5100", Name: "Depository", Type: "liability", Asset: "SHARE"},
-	})
+	}, into(&accounts))
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -87,6 +91,17 @@ func (b *books) newLedger(name string) uuid.UUID {
 		}
 	}
 	return l.ID
+}
+
+// into returns a renderer that keeps what was created in dst.
+func into[T any](dst *T) store.Renderer[T] {
+	return store.Renderer[T]{
+		Created: func(created T) (store.Response, error) {
+			*dst = created
+			return store.Response{Status: 201, Body: []byte(`{}`)}, nil
+		},
+		Failure: func(error) (store.Response, bool) { return store.Response{}, false },
+	}
 }
 
 func leg(code string, d ledger.Direction, amount int64) ledger.LineInput {
@@ -105,6 +120,12 @@ func date(s string) ledger.Date {
 func (b *books) key() store.Idempotency {
 	b.keys++
 	return store.Idempotency{Tenant: b.tenant, Key: fmt.Sprintf("key-%d", b.keys)}
+}
+
+// setupKey is the key for creating what name says. It is apart from key, so
+// that key-1 belongs to the first entry.
+func (b *books) setupKey(name string) store.Idempotency {
+	return store.Idempotency{Tenant: b.tenant, Key: "setup " + name}
 }
 
 // id runs a mutation and returns the id of the entry it created.

@@ -6,13 +6,13 @@ import (
 	"time"
 
 	"github.com/pixmania2/bahi/internal/api/decode"
-	"github.com/pixmania2/bahi/internal/api/problem"
 	"github.com/pixmania2/bahi/internal/money"
-	"github.com/pixmania2/bahi/internal/store"
+	"github.com/pixmania2/bahi/internal/store/db"
 )
 
 // createAssetRequest is the contract's CreateAssetRequest. Scale is a
 // pointer so that a missing scale is not read as 0, which is a valid scale.
+// Like createEntryRequest it is what the idempotency hash covers.
 type createAssetRequest struct {
 	Code  string `json:"code"`
 	Kind  string `json:"kind"`
@@ -42,18 +42,15 @@ func (h *handlers) createAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	a, err := h.store.CreateAsset(r.Context(), tenant, asset)
-	if errors.Is(err, store.ErrDuplicateAsset) {
-		problem.Write(w, r, problem.DuplicateCode, "Asset code "+asset.Code+" is already registered.", nil)
-		return
-	}
+	idem, err := idempotency(r, tenant, req)
 	if err != nil {
 		h.internal(w, r, "create asset", err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, assetResponse{
-		Code: a.Code, Kind: a.Kind, Scale: a.Scale, CreatedAt: a.CreatedAt.UTC(),
-	})
+	resp, err := h.store.CreateAsset(r.Context(), idem, asset, creationRenderer(r.Context(), func(a db.Asset) any {
+		return assetResponse{Code: a.Code, Kind: a.Kind, Scale: a.Scale, CreatedAt: a.CreatedAt.UTC()}
+	}))
+	h.writeOutcome(w, r, "create asset", resp, err)
 }
 
 // toAsset validates the request with money.Asset.Validate and points the

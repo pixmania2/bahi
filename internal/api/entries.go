@@ -287,6 +287,8 @@ func businessProblem(err error) (p problem.Problem, detail string, ext map[strin
 		reversed   ledger.ErrAlreadyReversed
 		notForward *store.CloseNotForwardError
 		inFuture   *store.CloseInFutureError
+		asset      *store.DuplicateAssetError
+		codes      *store.DuplicateAccountCodesError
 	)
 	switch {
 	case errors.As(err, &invalid):
@@ -332,6 +334,12 @@ func businessProblem(err error) (p problem.Problem, detail string, ext map[strin
 		return problem.CloseInFuture, "A ledger can be closed through today (" + inFuture.Today.String() +
 				" in Asia/Kolkata) at the latest.",
 			map[string]any{"today": inFuture.Today.String()}, true
+	case errors.As(err, &asset):
+		return problem.DuplicateCode, "Asset code " + asset.Code + " is already registered.", nil, true
+	case errors.Is(err, store.ErrDuplicateLedgerName):
+		return problem.DuplicateCode, "A ledger with this name already exists.", nil, true
+	case errors.As(err, &codes):
+		return problem.DuplicateCode, duplicateCodesDetail(codes.Codes), nil, true
 	}
 	return problem.Problem{}, "", nil, false
 }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -40,6 +41,15 @@ func idempotency(r *http.Request, tenant uuid.UUID, canonical any) (store.Idempo
 		Key:    r.Header.Get(middleware.HeaderIdempotencyKey), // checked by the middleware
 		Hash:   sha256.Sum256([]byte(text)),
 	}, nil
+}
+
+// creationRenderer renders the outcome of creating a T: 201 with the body that
+// toBody makes of it, or the business failure.
+func creationRenderer[T any](ctx context.Context, toBody func(T) any) store.Renderer[T] {
+	return store.Renderer[T]{
+		Created: func(created T) (store.Response, error) { return jsonResponse(http.StatusCreated, toBody(created)) },
+		Failure: func(err error) (store.Response, bool) { return businessFailure(ctx, err) },
+	}
 }
 
 // writeOutcome answers a mutation: the stored response, new or replayed, or

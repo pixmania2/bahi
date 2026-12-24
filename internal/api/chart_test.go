@@ -514,12 +514,17 @@ func concurrently(n int, fn func(i int) int) map[int]int {
 // postStatus is client.call for goroutines, where t.Fatal is not allowed.
 // It returns 0 if the request could not be made.
 func postStatus(c client, path, body string) int {
+	return postStatusKey(c, uuid.NewString(), path, body)
+}
+
+// postStatusKey is postStatus with a chosen idempotency key.
+func postStatusKey(c client, key, path, body string) int {
 	req, err := http.NewRequest(http.MethodPost, c.srv.URL+path, strings.NewReader(body))
 	if err != nil {
 		return 0
 	}
 	req.Header.Set("Authorization", "Bearer "+c.tenant.String()+"/"+c.scopes)
-	req.Header.Set("Idempotency-Key", uuid.NewString())
+	req.Header.Set("Idempotency-Key", key)
 	resp, err := c.srv.Client().Do(req)
 	if err != nil {
 		return 0
