@@ -11,6 +11,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"log/slog"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Info is what Bahi knows about the request being served.
@@ -70,6 +72,23 @@ func ParseTraceparent(h string) (traceID string, ok bool) {
 		return "", false
 	}
 	return trace, true
+}
+
+// Parent returns the caller's span from the traceparent header, or the zero
+// value if the request had no valid one.
+func (i *Info) Parent() trace.SpanContext {
+	h := i.Traceparent
+	if h == "" {
+		return trace.SpanContext{}
+	}
+	// ParseTraceparent has checked the header, so these cannot fail.
+	traceID, _ := trace.TraceIDFromHex(h[3:35])
+	spanID, _ := trace.SpanIDFromHex(h[36:52])
+	flags, _ := hex.DecodeString(h[53:55])
+	return trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: traceID, SpanID: spanID, Remote: true,
+		TraceFlags: trace.TraceFlags(flags[0]) & trace.FlagsSampled, // the other bits are not for us
+	})
 }
 
 // NewTraceID returns a random trace id in the W3C form: 16 random bytes as

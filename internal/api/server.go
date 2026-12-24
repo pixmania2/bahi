@@ -12,6 +12,7 @@ import (
 	"github.com/pixmania2/bahi/internal/api/auth"
 	"github.com/pixmania2/bahi/internal/api/middleware"
 	"github.com/pixmania2/bahi/internal/api/problem"
+	"github.com/pixmania2/bahi/internal/telemetry"
 )
 
 // ReadyTimeout bounds the readiness check's database round trip.
@@ -22,6 +23,9 @@ type Config struct {
 	// Logger receives the access log and error logs. Wrap its handler
 	// with reqinfo.LogHandler so lines carry the request and trace ids.
 	Logger *slog.Logger
+	// Telemetry records a span and the duration of each request (nil:
+	// nothing is recorded).
+	Telemetry *telemetry.Telemetry
 	// Auth authenticates every /v1 request.
 	Auth auth.Authenticator
 	// Ready reports whether the database is reachable (GET /readyz).
@@ -37,22 +41,26 @@ type Config struct {
 // Order of the middleware, outermost first, and why:
 //
 //  1. RequestInfo: ids first, so everything after can log them.
-//  2. AccessLog: sees the final status, including a recovered panic's 500.
-//  3. Recover: inside the log, so a panic still gets its access-log line.
+//  2. Trace: before the log, which then shows the span's trace id.
+//  3. AccessLog: sees the final status, including a recovered panic's 500.
+//  4. Recover: inside the log, so a panic still gets its access-log line.
 //
 // Then, for /v1 only:
 //
-//  4. auth.Middleware: 401 before anything else looks at the request, so
+//  5. auth.Middleware: 401 before anything else looks at the request, so
 //     an unauthenticated caller learns nothing (not even which routes exist).
-//  5. RequireIdempotencyKey: 400 for a mutation without a valid key.
+//  6. RequireIdempotencyKey: 400 for a mutation without a valid key.
 //
 // Unknown routes answer 404 not-found and a wrong method on a known route
 // answers 404 not-found too (the catalogue in design §7.3 has no 405 row;
 // open question raised in the W2-02 pull request).
 func NewHandler(cfg Config) http.Handler {
-	log := cfg.Logger
+	log, tel := cfg.Logger, cfg.Telemetry
+	if tel == nil {
+		tel = telemetry.Off()
+	}
 	r := chi.NewRouter()
-	r.Use(middleware.RequestInfo, middleware.AccessLog(log), middleware.Recover(log))
+	r.Use(middleware.RequestInfo, middleware.Trace(tel), middleware.AccessLog(log), middleware.Recover(log))
 	r.NotFound(notFound)
 	r.MethodNotAllowed(notFound)
 

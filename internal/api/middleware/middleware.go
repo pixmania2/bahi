@@ -1,5 +1,5 @@
 // Package middleware holds the HTTP middleware every Bahi request passes
-// through: request info (ids), the access log, panic recovery and the
+// through: request info (ids), the trace span, the access log, panic recovery and the
 // Idempotency-Key check.
 //
 // A middleware is a func(http.Handler) http.Handler: it receives the next
@@ -61,25 +61,26 @@ func AccessLog(log *slog.Logger) func(http.Handler) http.Handler {
 			rec := &statusRecorder{ResponseWriter: w}
 			next.ServeHTTP(rec, r)
 
-			route := ""
-			if rc := chi.RouteContext(r.Context()); rc != nil {
-				route = rc.RoutePattern()
-			}
-			if route == "" {
-				route = "unmatched" // never the raw path: it may hold ids
-			}
 			level := slog.LevelInfo
 			if rec.status() >= 500 {
 				level = slog.LevelError
 			}
 			log.LogAttrs(r.Context(), level, "request",
 				slog.String("method", r.Method),
-				slog.String("route", route),
+				slog.String("route", route(r)),
 				slog.Int("status", rec.status()),
 				slog.Float64("duration_ms", float64(time.Since(start).Microseconds())/1000),
 			)
 		})
 	}
+}
+
+// route returns the pattern of the route that served r, once it has run.
+func route(r *http.Request) string {
+	if rc := chi.RouteContext(r.Context()); rc != nil && rc.RoutePattern() != "" {
+		return rc.RoutePattern()
+	}
+	return "unmatched" // never the raw path: it may hold ids
 }
 
 // Recover turns a panic in a handler into 500 internal. The panic value
