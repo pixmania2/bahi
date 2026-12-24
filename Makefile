@@ -25,7 +25,7 @@ SQLC         := $(CURDIR)/bin/sqlc-$(SQLC_VERSION)
 GO_VERSION := $(shell awk '/^go /{print $$2}' go.mod)
 
 .DEFAULT_GOAL := help
-.PHONY: help up dashboard down test lint vet build generate sqlc-check migrate verify purge demo bench contract contract-check
+.PHONY: help up dashboard down test lint vet build generate sqlc-check migrate verify bench-report purge demo bench contract contract-check
 
 help: ## list the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -110,6 +110,13 @@ BAHI_MAINT_DATABASE_URL ?= postgres://bahi_maint:dev-bahi_maint@localhost:5433/m
 
 purge: build ## delete idempotency keys older than 7 days (bahi purge, as bahi_maint)
 	./bin/bahi purge
+
+# The newest benchmark. For another one: make bench-report BENCH_DIR=docs/benchmarks/<name>
+BENCH_DIR ?= $(patsubst %/,%,$(lastword $(sort $(dir $(wildcard docs/benchmarks/*/summary.csv)))))
+
+bench-report: ## write the tables and charts of a benchmark report from its raw data (BENCH_DIR, default the newest)
+	@test -n "$(BENCH_DIR)" || { echo "make bench-report: no docs/benchmarks/*/summary.csv; run make bench first" >&2; exit 1; }
+	go run ./bench/report "$(BENCH_DIR)"
 
 # make demo settings: synthetic development values, the same as in
 # .env.example.
