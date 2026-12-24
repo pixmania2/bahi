@@ -53,3 +53,40 @@ FROM (SELECT unnest(@account_ids::uuid[])       AS account_id,
              unnest(@credits_pending::bigint[]) AS credits_pending) AS d
 WHERE b.account_id = d.account_id
 RETURNING b.account_id, b.version;
+
+-- CheckNoNewClose locks the ledger row in shared mode. It is only for
+-- SERIALIZABLE transactions, and must follow LockLedgerShared. If a close
+-- changed the row (RaiseCloses) after this transaction's snapshot was taken,
+-- PostgreSQL answers with a serialization failure (40001), because the
+-- snapshot shows an old watermark. Otherwise it never waits: a close cannot
+-- hold the row while this transaction has the ledger's advisory lock.
+--
+-- name: CheckNoNewClose :exec
+SELECT closes FROM ledgers WHERE id = @ledger_id FOR SHARE;
+
+-- RaiseCloses is the other half: every close runs it, whatever its strategy,
+-- after LockLedgerExclusive.
+--
+-- name: RaiseCloses :exec
+UPDATE ledgers SET closes = closes + 1 WHERE id = @ledger_id;
+
+-- ReadBalances is LockBalances without the locks, for SERIALIZABLE.
+--
+-- name: ReadBalances :many
+SELECT * FROM account_balances
+WHERE account_id = ANY(@account_ids::uuid[])
+ORDER BY account_id;
+
+-- UpdateBalance is UpdateBalances for one account. The statements of a batch
+-- run one after the other in the order given, so rows that are not locked yet
+-- are locked in that order.
+--
+-- name: UpdateBalance :batchone
+UPDATE account_balances
+SET debits_posted   = debits_posted   + @debits_posted,
+    credits_posted  = credits_posted  + @credits_posted,
+    debits_pending  = debits_pending  + @debits_pending,
+    credits_pending = credits_pending + @credits_pending,
+    version         = version + 1
+WHERE account_id = @account_id
+RETURNING version;
