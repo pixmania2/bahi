@@ -516,6 +516,80 @@ func TestTenantFilter(t *testing.T) {
 	}
 }
 
+// With one tenant given, every table that has a usable index is read through
+// it, and no join is a nested loop. The outbox has no such index and is read in
+// full (see oneTenant).
+//
+// The test looks at the query plans. The tables are small here, and
+// PostgreSQL would rather read a small table in full, so that is switched off.
+func TestReadsOneTenant(t *testing.T) {
+	b := newBooks(t)
+	ctx := context.Background()
+	tx, err := testdb.Pool(t, testdb.Verify).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// This run is here for the settings it leaves in the transaction.
+	if _, err := run(ctx, tx, b.tenant); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `SET LOCAL enable_seqscan = off`); err != nil {
+		t.Fatal(err)
+	}
+
+	type node struct {
+		Type        string `json:"Node Type"`
+		Relation    string `json:"Relation Name"`
+		IndexCond   string `json:"Index Cond"`
+		RecheckCond string `json:"Recheck Cond"` // of a bitmap scan
+		Filter      string
+		Plans       []node
+	}
+	with, args := scope(b.tenant)
+	for _, c := range checks {
+		sql, err := queries.ReadFile(fmt.Sprintf("queries/%02d.sql", c.invariant))
+		if err != nil {
+			t.Fatal(err)
+		}
+		statements := []string{string(sql)}
+		if c.invariant == 8 {
+			statements = append(statements, hashRows)
+		}
+		for _, sql := range statements {
+			var plan []struct{ Plan node }
+			if err := tx.QueryRow(ctx, "EXPLAIN (FORMAT JSON) "+with+"SELECT * FROM ("+sql+") AS q", args...).Scan(&plan); err != nil {
+				t.Fatalf("check %d: %v", c.invariant, err)
+			}
+			scans := 0
+			var walk func(node)
+			walk = func(n node) {
+				for _, child := range n.Plans {
+					walk(child)
+				}
+				if n.Type == "Nested Loop" {
+					t.Errorf("check %d joins with a nested loop", c.invariant)
+				}
+				if n.Relation == "" {
+					return
+				}
+				scans++
+				ok := n.IndexCond != "" || n.RecheckCond != ""
+				if n.Relation == "outbox" || n.Relation == "period_closes" { // one row per close
+					ok = ok || strings.Contains(n.Filter, "tenant_id")
+				}
+				if !ok {
+					t.Errorf("check %d reads %s of every tenant: %+v", c.invariant, n.Relation, n)
+				}
+			}
+			walk(plan[0].Plan)
+			if scans == 0 {
+				t.Errorf("check %d: no table in the plan", c.invariant)
+			}
+		}
+	}
+}
+
 // A run that could not see the data must not report a clean ledger.
 func TestRefusesToRunBlind(t *testing.T) {
 	ctx := context.Background()
