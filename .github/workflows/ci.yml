@@ -84,6 +84,40 @@ jobs:
       - name: make demo again
         run: make demo
 
+  # The benchmark harness works; the numbers of a shared CI machine mean
+  # nothing. The open run takes its rate from the closed one.
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: bahi
+    env:
+      BENCH_NAME: trial
+      DURATION: 10s
+      WARMUP: 3s
+      RUNS: 1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: bahi
+      - uses: actions/checkout@v7
+        with:
+          repository: pixmania2/money-stack-platform
+          path: money-stack-platform
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: bahi/go.mod
+          cache-dependency-path: |
+            bahi/go.sum
+            bahi/Makefile
+      - run: make up
+      - run: make migrate
+      - run: make bench CELL=lock-w1-1
+      - run: make bench CELL=lock-w1-1 MODE=open
+      - run: make bench CELL=serializable-w2-16
+      - run: cat docs/benchmarks/*-trial/summary.csv
+
   # The same tests under the second concurrency strategy (spec W5-04). The
   # test job runs them under the default, lock.
   serializable:

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"os"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,8 +20,12 @@ import (
 )
 
 // exportInterval is how often the metrics are sent. The library's default of
-// 60 seconds makes a dashboard follow a short load test too slowly.
-const exportInterval = 10 * time.Second
+// 60 seconds makes a dashboard follow a short load test too slowly. The
+// standard variable OTEL_METRIC_EXPORT_INTERVAL (milliseconds) replaces it.
+const (
+	exportInterval    = 10 * time.Second
+	envExportInterval = "OTEL_METRIC_EXPORT_INTERVAL"
+)
 
 // Start returns a Telemetry that sends metrics and spans to the collector at
 // endpoint, such as http://localhost:4318, with OTLP over HTTP. With an empty
@@ -64,8 +69,13 @@ func Start(ctx context.Context, endpoint, version string, log *slog.Logger) (_ *
 		log.Warn("telemetry", slog.String("error", err.Error()))
 	}))
 	tp := sdktrace.NewTracerProvider(sdktrace.WithResource(res), sdktrace.WithBatcher(spans))
+	// The library reads the variable itself, but an option would win over it.
+	var interval []sdkmetric.PeriodicReaderOption
+	if os.Getenv(envExportInterval) == "" {
+		interval = append(interval, sdkmetric.WithInterval(exportInterval))
+	}
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithResource(res),
-		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(metrics, sdkmetric.WithInterval(exportInterval))))
+		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(metrics, interval...)))
 	shutdown = func(ctx context.Context) error {
 		return errors.Join(tp.Shutdown(ctx), mp.Shutdown(ctx))
 	}

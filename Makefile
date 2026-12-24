@@ -20,6 +20,10 @@ GOLANGCI_LINT         := $(CURDIR)/bin/golangci-lint-$(GOLANGCI_LINT_VERSION)
 SQLC_VERSION := v1.31.1
 SQLC         := $(CURDIR)/bin/sqlc-$(SQLC_VERSION)
 
+# k6, the load generator of make bench. Installed into ./bin too.
+K6_VERSION := v2.4.0
+K6         := $(CURDIR)/bin/k6-$(K6_VERSION)
+
 # The Go version from go.mod. golangci-lint must be built with at least this
 # version or it refuses to lint the module.
 GO_VERSION := $(shell awk '/^go /{print $$2}' go.mod)
@@ -109,5 +113,16 @@ BAHI_KEY_PEPPER         ?= dev-pepper-not-secret-0123456789abcdef
 demo: build ## play the demo scenario in a new tenant (after make up and make migrate)
 	go run ./cmd/bahi-demo
 
-bench: ## reproduce the benchmarks (placeholder)
-	@echo "make bench: not implemented yet; see W6-03" >&2; exit 1
+# make bench settings; docs/benchmarks/README.md explains them. Not NAME: WSL
+# sets that variable to the name of the computer.
+BENCH_FLAGS = $(if $(CELL),-cell=$(CELL)) $(if $(MODE),-mode=$(MODE)) $(if $(RUNS),-runs=$(RUNS)) \
+	$(if $(DURATION),-duration=$(DURATION)) $(if $(WARMUP),-warmup=$(WARMUP)) $(if $(RATE),-rate=$(RATE)) \
+	$(if $(BENCH_NAME),-name=$(BENCH_NAME)) $(if $(BENCH_DATE),-date=$(BENCH_DATE))
+
+bench: build $(K6) ## run the benchmark matrix, or one cell: CELL=lock-w2-64 (docs/benchmarks/README.md)
+	go run ./bench/run -k6 $(K6) -container "$$($(COMPOSE) ps -q postgres)" $(BENCH_FLAGS)
+
+# k6 sends no usage data here: bench/run turns that off.
+$(K6):
+	GOBIN=$(CURDIR)/bin go install go.k6.io/k6/v2@$(K6_VERSION)
+	mv $(CURDIR)/bin/k6 $@

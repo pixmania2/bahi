@@ -23,3 +23,6 @@ vendor/
 
 # Failing sequences that rapid saves for replay (see README, Tests)
 testdata/rapid/
+
+# Trial runs of make bench (BENCH_NAME=trial); real results are committed
+docs/benchmarks/*trial/
