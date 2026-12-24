@@ -57,6 +57,33 @@ jobs:
           # serve without BAHI_APP_DATABASE_URL must refuse to start.
           if go run ./cmd/bahi serve; then echo "serve without config should exit 1"; exit 1; fi
 
+  # The path of a new user: both repositories side by side, then the three
+  # commands of the README quick start. The second run checks that the demo
+  # works in a database that already has data.
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: bahi
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: bahi
+      - uses: actions/checkout@v7
+        with:
+          repository: pixmania2/money-stack-platform
+          path: money-stack-platform
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: bahi/go.mod
+          cache-dependency-path: bahi/go.sum
+      - run: make up
+      - run: make migrate
+      - run: make demo
+      - name: make demo again
+        run: make demo
+
   # The same tests under the second concurrency strategy (spec W5-04). The
   # test job runs them under the default, lock.
   serializable:
