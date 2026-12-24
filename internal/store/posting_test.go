@@ -70,8 +70,20 @@ var plain = EntryRenderer{
 	},
 }
 
+// resend runs a mutation as a client would (spec W5-01, R9): if the store
+// gave up after repeated conflicts, it sends the same request with the same
+// key again, up to 5 times. This only happens under Serializable.
+func resend(send func() (Response, error)) (Response, error) {
+	for try := 0; ; try++ {
+		resp, err := send()
+		if !errors.Is(err, ErrRetriesExhausted) || try == 5 {
+			return resp, err
+		}
+	}
+}
+
 func (p poster) post(key string, in PostInput) (Response, error) {
-	return p.s.PostEntry(context.Background(), p.idem(key), in, plain)
+	return resend(func() (Response, error) { return p.s.PostEntry(context.Background(), p.idem(key), in, plain) })
 }
 
 func (p poster) mustPost(key string, in PostInput) Response {

@@ -29,10 +29,10 @@ func (p poster) mustReserve(key string, debit, credit uuid.UUID, amount int64) u
 func (p poster) resolve(key string, kind ledger.Kind, pending uuid.UUID) (Response, error) {
 	in := ResolveInput{Pending: pending, CreatedBy: "test"}
 	if kind == ledger.KindVoid {
-		return p.s.VoidEntry(context.Background(), p.idem(key), in, plain)
+		return resend(func() (Response, error) { return p.s.VoidEntry(context.Background(), p.idem(key), in, plain) })
 	}
 	in.EffectiveDate, _ = ledger.ParseDate(testDate)
-	return p.s.CommitEntry(context.Background(), p.idem(key), in, plain)
+	return resend(func() (Response, error) { return p.s.CommitEntry(context.Background(), p.idem(key), in, plain) })
 }
 
 func (p poster) startResolve(key string, kind ledger.Kind, pending uuid.UUID) <-chan result {

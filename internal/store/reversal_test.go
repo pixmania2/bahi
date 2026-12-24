@@ -26,8 +26,10 @@ func (p poster) mustPostID(key string, debit, credit uuid.UUID, amount int64) uu
 // reverse reverses an entry, dated testDate.
 func (p poster) reverse(key string, original uuid.UUID) (Response, error) {
 	date, _ := ledger.ParseDate(testDate)
-	return p.s.ReverseEntry(context.Background(), p.idem(key),
-		ReverseInput{Original: original, EffectiveDate: date, CreatedBy: "test"}, plain)
+	return resend(func() (Response, error) {
+		return p.s.ReverseEntry(context.Background(), p.idem(key),
+			ReverseInput{Original: original, EffectiveDate: date, CreatedBy: "test"}, plain)
+	})
 }
 
 func (p poster) startReverse(key string, original uuid.UUID) <-chan result {
