@@ -70,6 +70,17 @@ func (e ErrAccountClosed) Error() string {
 	return fmt.Sprintf("ledger: account %s is closed", e.Account)
 }
 
+// ErrSystemOnly is forbidden: the entry moves a SYSTEM_ONLY account, and the
+// caller may not (spec M2-13). Line is the first line on such an account.
+type ErrSystemOnly struct {
+	Account AccountID
+	Line    int
+}
+
+func (e ErrSystemOnly) Error() string {
+	return fmt.Sprintf("ledger: line %d: account %s is SYSTEM_ONLY", e.Line, e.Account)
+}
+
 // ErrNotReversible is not-reversible: the entry is pending, a void, or
 // itself a reversal.
 type ErrNotReversible struct{}

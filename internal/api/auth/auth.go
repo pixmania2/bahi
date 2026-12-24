@@ -63,7 +63,7 @@ const (
 	ScopeLedgerRead   = "ledger:read"
 	ScopeLedgerWrite  = "ledger:write"
 	ScopeLedgerClose  = "ledger:close"
-	ScopeLedgerSystem = "ledger:system" // may post to SYSTEM_ONLY accounts (enforced later, design Q12)
+	ScopeLedgerSystem = "ledger:system" // may also move SYSTEM_ONLY accounts (spec M2-13)
 )
 
 // KnownScopes lists every scope, in a fixed order. The api_keys table has a

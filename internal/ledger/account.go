@@ -39,7 +39,7 @@ type Flags int32
 const (
 	DebitsMustNotExceedCredits Flags = 1 << iota // 1: copied to account_balances.limit_debits
 	CreditsMustNotExceedDebits                   // 2: copied to account_balances.limit_credits
-	SystemOnly                                   // 4: stored but not enforced in M1 (design Q12)
+	SystemOnly                                   // 4: only keys with ledger:system may move it (spec M2-13)
 )
 
 // flagNames lists the contract's flag names in bit order.

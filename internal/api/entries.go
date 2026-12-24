@@ -126,6 +126,7 @@ func (h *handlers) createEntry(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	post := store.PostInput{Entry: in}
 	post.CreatedBy, post.Traceparent = origin(ctx)
+	post.MaySystem = maySystem(ctx)
 	resp, err := h.store.PostEntry(ctx, idem, post, entryRenderer(ctx))
 	h.writeOutcome(w, r, "post entry", resp, err)
 }
@@ -139,6 +140,13 @@ func origin(ctx context.Context) (subject, traceparent string) {
 		traceparent = info.Traceparent
 	}
 	return subject, traceparent
+}
+
+// maySystem reports whether the sender may move SYSTEM_ONLY accounts (spec
+// M2-13). Without a principal the answer is no.
+func maySystem(ctx context.Context) bool {
+	p, _ := auth.FromContext(ctx)
+	return p.HasScope(auth.ScopeLedgerSystem)
 }
 
 // entryRenderer renders the outcome of a mutation that creates an entry.

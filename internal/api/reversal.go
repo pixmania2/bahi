@@ -32,6 +32,7 @@ func (h *handlers) reverseEntry(w http.ResponseWriter, r *http.Request) {
 	h.actOn(w, r, "entry_id", "reverse entry", req, func(ctx context.Context, m store.Idempotency, original uuid.UUID) (store.Response, error) {
 		in := store.ReverseInput{Original: original, EffectiveDate: date, Description: req.Description}
 		in.CreatedBy, in.Traceparent = origin(ctx)
+		in.MaySystem = maySystem(ctx)
 		return h.store.ReverseEntry(ctx, m, in, entryRenderer(ctx))
 	})
 }

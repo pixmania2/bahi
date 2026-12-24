@@ -218,7 +218,8 @@ The full list, with what would be done about each, is in [design §16](docs/desi
 - **A closed period cannot be re-opened**, a pending entry does not expire, and it is committed in full or voided.
 - **An effective date is not compared with today.** A client's mistake can date an entry years away.
 - **Authentication is static API keys**, created and revoked by an operator command.
-- **`SYSTEM_ONLY` accounts are not protected yet.** The flag is stored but not enforced.
+- **The chart template marks no account `SYSTEM_ONLY`.** In a ledger made from it, any key with `ledger:write` can post to the tax and
+  stock accounts.
 
 ## Licence
 
