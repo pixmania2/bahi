@@ -684,7 +684,7 @@ No SLO targets in MVP; the SLIs are measured and shown on one dashboard.
 | Integration | Each endpoint's success and every problem type in §7.3; pagination; as-of balances | Testcontainers Postgres, real HTTP handler | Every push |
 | Tenancy | Invariant 10: read, write, foreign key and unique-conflict attacks from tenant A against tenant B; bare connection sees nothing; privileges of each role | Testcontainers, connecting as the real roles | Every push |
 | Concurrency | Invariants under 64 to 256 goroutines: one hot limited account; many uniform accounts; racing commit/void; racing post/close; same key from N clients | Go test with `-race`, then `verify` | Every push (short), nightly (long) |
-| Fault | §8.3 rows 1 to 3 and the relay rows | Kill the backend connection at a named point (`pg_terminate_backend` from a test hook); Toxiproxy to drop the response after commit | Nightly |
+| Fault | §8.3 rows 1 to 3; the relay rows follow with the relay in M2 | Two test hooks in the store: terminate the transaction's backend before `COMMIT` (`pg_terminate_backend`), and close the client's connection after it | Every push; nightly, 20 times |
 | Golden | CSV importer per bank profile | Fixture files, synthetic | Every push |
 | End to end | `make demo`: create tenant and ledger, post a month of synthetic activity, import a statement, show breaks, run `verify` | Script | Every push |
 

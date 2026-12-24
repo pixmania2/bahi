@@ -30,6 +30,8 @@ type Config struct {
 	StatementTimeout time.Duration
 	// Lease is how long an attempt holds an idempotency key (DefaultLease).
 	Lease time.Duration
+	// Hooks is for the fault tests only. Leave it nil.
+	Hooks Hooks
 }
 
 // ErrNoTenant is returned by InTenantTx for the zero tenant id. The database

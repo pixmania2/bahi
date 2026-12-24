@@ -63,3 +63,13 @@ answer the spec does not allow (a `500` always), on a deadlock counted by Postgr
 - **The controls:** `go test -tags racetest -race -count=1 ./tests/concurrency -run Control` swaps in a store that is
   wrong on purpose (`internal/store/strategy_racy.go`) and checks that the suite sees it: an overdraft, and a deadlock.
   Without the `racetest` tag that code is not compiled.
+
+### Fault tests
+
+`tests/fault` breaks a request at the two moments that decide what a retry finds (design §8.3), for posting, committing and
+reversing an entry. Then it sends the same request again with the same `Idempotency-Key` and runs `bahi verify`.
+
+- **Death before `COMMIT`:** the test terminates the transaction's PostgreSQL process. Nothing may remain, and the retry does the work.
+- **Lost response after `COMMIT`:** the test closes the client's connection. The retry must get the stored response back.
+- Every push runs each case once. `.github/workflows/nightly.yml` runs `go test ./tests/fault -race -count=20`.
+- The tests act through `store.Hooks` (`internal/store/hooks.go`), which the service never sets.

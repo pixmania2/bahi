@@ -1,7 +1,7 @@
 name: Nightly
 
-# The large budgets of the property and concurrency tests. Every push runs
-# small ones in CI.
+# The large budgets of the property, concurrency and fault tests. Every push
+# runs small ones in CI.
 on:
   schedule:
     - cron: "30 20 * * *" # 02:00 in Asia/Kolkata
@@ -54,3 +54,14 @@ jobs:
         run: |
           go test ./tests/concurrency -race -count=1 -v -timeout 50m \
             -concurrency.workers=256 -concurrency.duration=2m -concurrency.seed="$SEED"
+
+  fault:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: fault tests, 20 runs in a row
+        run: go test ./tests/fault -race -count=20 -v
