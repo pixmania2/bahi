@@ -18,6 +18,10 @@ import (
 // W1-05: the cross-tenant attack suite (ADR-0010, proposed invariant 10,
 // threat T1). Every case connects as bahi_app, the role `bahi serve` uses,
 // and goes through InTenantTx unless the case is about bypassing it.
+//
+// W5-03 adds the journal: references to another tenant's entries and accounts
+// are TestAttackJournalReferences (journal_schema_test.go), and what a client
+// sees over HTTP is TestAttackJournal (internal/api/tenancy_test.go).
 
 // More SQLSTATE codes (the first ones are in schema_test.go).
 const (
