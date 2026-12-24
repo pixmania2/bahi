@@ -124,6 +124,13 @@ func Write(w http.ResponseWriter, r *http.Request, p Problem, detail string, ext
 	_ = json.NewEncoder(w).Encode(Body(r.Context(), p, detail, extensions))
 }
 
+// WriteBusy sends 503 retry-exhausted and tells the client to try again in a
+// second.
+func WriteBusy(w http.ResponseWriter, r *http.Request, detail string) {
+	w.Header().Set("Retry-After", "1")
+	Write(w, r, RetryExhausted, detail, nil)
+}
+
 // WriteValidation sends 400 validation-failed with the errors member.
 func WriteValidation(w http.ResponseWriter, r *http.Request, detail string, errs []FieldError) {
 	if errs == nil {

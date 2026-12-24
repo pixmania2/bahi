@@ -34,6 +34,15 @@ jobs:
       - name: generated code is up to date
         run: sqlc diff
 
+  # The copy in api/ is read-only: the platform repository owns the contract.
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: api/ matches the pinned version
+        run: make contract-check
+
   test:
     runs-on: ubuntu-latest
     steps:

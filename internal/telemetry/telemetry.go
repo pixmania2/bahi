@@ -73,14 +73,15 @@ type Telemetry struct {
 	tracer trace.Tracer
 	meter  metric.Meter
 
-	requests    metric.Float64Histogram
-	retries     metric.Int64Counter
-	exhausted   metric.Int64Counter
-	deadlocks   metric.Int64Counter
-	lockWait    metric.Float64Histogram
-	replays     metric.Int64Counter
-	poolInUse   metric.Int64ObservableGauge
-	acquireWait metric.Float64Histogram
+	requests        metric.Float64Histogram
+	retries         metric.Int64Counter
+	exhausted       metric.Int64Counter
+	deadlocks       metric.Int64Counter
+	lockWait        metric.Float64Histogram
+	replays         metric.Int64Counter
+	poolInUse       metric.Int64ObservableGauge
+	acquireWait     metric.Float64Histogram
+	acquireTimeouts metric.Int64Counter
 }
 
 // Off returns a Telemetry that records nothing.
@@ -99,7 +100,7 @@ func Off() *Telemetry {
 // a name finds the code, the dashboard and the design.
 func New(tp trace.TracerProvider, mp metric.MeterProvider) (*Telemetry, error) {
 	t := &Telemetry{tracer: tp.Tracer(scope), meter: mp.Meter(scope)}
-	var errs [8]error
+	var errs [9]error
 	t.requests, errs[0] = t.meter.Float64Histogram("bahi_http_request_duration_seconds", metric.WithUnit("s"),
 		metric.WithDescription("Server time of a request."),
 		metric.WithExplicitBucketBoundaries(requestBuckets...))
@@ -119,6 +120,8 @@ func New(tp trace.TracerProvider, mp metric.MeterProvider) (*Telemetry, error) {
 	t.acquireWait, errs[7] = t.meter.Float64Histogram("bahi_db_pool_acquire_wait_seconds", metric.WithUnit("s"),
 		metric.WithDescription("Time to get a connection from the pool."),
 		metric.WithExplicitBucketBoundaries(waitBuckets...))
+	t.acquireTimeouts, errs[8] = t.meter.Int64Counter("bahi_db_pool_acquire_timeouts_total",
+		metric.WithDescription("Times that no connection became free in time."))
 	return t, errors.Join(errs[:]...)
 }
 
@@ -195,7 +198,7 @@ func endSpan(span trace.Span, err error) {
 	span.End()
 }
 
-// InitStrategy reports the counters of a strategy as 0. Without it a counter
+// InitStrategy reports the counters, those of a strategy included, as 0. Without it a counter
 // appears with its first event, and Prometheus cannot see that it rose.
 func (t *Telemetry) InitStrategy(ctx context.Context, strategy string) {
 	s := attribute.String(labelStrategy, strategy)
@@ -205,6 +208,7 @@ func (t *Telemetry) InitStrategy(ctx context.Context, strategy string) {
 	t.exhausted.Add(ctx, 0, metric.WithAttributes(s))
 	t.deadlocks.Add(ctx, 0, metric.WithAttributes(s))
 	t.replays.Add(ctx, 0)
+	t.acquireTimeouts.Add(ctx, 0)
 }
 
 // Retried counts a mutation that runs again because of reason.
@@ -230,6 +234,9 @@ func (t *Telemetry) Replayed(ctx context.Context) { t.replays.Add(ctx, 1) }
 func (t *Telemetry) AcquireWaited(ctx context.Context, wait time.Duration) {
 	t.acquireWait.Record(ctx, wait.Seconds())
 }
+
+// AcquireTimedOut counts a wait for a connection that was given up.
+func (t *Telemetry) AcquireTimedOut(ctx context.Context) { t.acquireTimeouts.Add(ctx, 1) }
 
 // ObservePool reports inUse as the number of connections in use. It is called
 // each time the metrics are read.

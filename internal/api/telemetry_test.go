@@ -63,14 +63,15 @@ func TestOnePostIsMeasuredOnce(t *testing.T) {
 // The complete list of metrics and their labels. A new label needs a bounded
 // set of values: every value is a time series of its own.
 var allowedLabels = map[string][]string{
-	"bahi_http_request_duration_seconds": {"method", "route", "status"},
-	"bahi_tx_retries_total":              {"reason", "strategy"},
-	"bahi_tx_retry_exhausted_total":      {"strategy"},
-	"bahi_tx_deadlocks_total":            {"strategy"},
-	"bahi_lock_wait_seconds":             {"lock"},
-	"bahi_idempotent_replays_total":      {},
-	"bahi_db_pool_in_use":                {},
-	"bahi_db_pool_acquire_wait_seconds":  {},
+	"bahi_http_request_duration_seconds":  {"method", "route", "status"},
+	"bahi_tx_retries_total":               {"reason", "strategy"},
+	"bahi_tx_retry_exhausted_total":       {"strategy"},
+	"bahi_tx_deadlocks_total":             {"strategy"},
+	"bahi_lock_wait_seconds":              {"lock"},
+	"bahi_idempotent_replays_total":       {},
+	"bahi_db_pool_in_use":                 {},
+	"bahi_db_pool_acquire_wait_seconds":   {},
+	"bahi_db_pool_acquire_timeouts_total": {},
 }
 
 var uuidText = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-`)

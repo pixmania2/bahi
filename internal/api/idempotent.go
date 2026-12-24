@@ -71,10 +71,9 @@ func (h *handlers) writeOutcome(w http.ResponseWriter, r *http.Request, op strin
 			map[string]any{"account_id": system.Account.String(), "line_no": system.Line})
 	case isNotFound(err):
 		problem.Write(w, r, problem.NotFound, notFoundDetail, nil)
-	case errors.Is(err, store.ErrLockTimeout), errors.Is(err, store.ErrRetriesExhausted):
+	case errors.Is(err, store.ErrLockTimeout), errors.Is(err, store.ErrRetriesExhausted), errors.Is(err, store.ErrPoolTimeout):
 		h.log.WarnContext(r.Context(), "gave up on a busy ledger", slog.String("op", op), slog.String("error", err.Error()))
-		w.Header().Set("Retry-After", "1")
-		problem.Write(w, r, problem.RetryExhausted, "The ledger is busy. Nothing was stored. Retry with the same Idempotency-Key.", nil)
+		problem.WriteBusy(w, r, "The ledger is busy. Nothing was stored. Retry with the same Idempotency-Key.")
 	case err != nil:
 		h.internal(w, r, op, err)
 	default:

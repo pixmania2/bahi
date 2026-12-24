@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "data of ledger.period.closed.v1",
+  "description": "Emitted when a ledger's close watermark moves. Carries no account versions.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "ledger_id",
+    "closed_through",
+    "previous_closed_through",
+    "closed_at"
+  ],
+  "properties": {
+    "ledger_id": {
+      "$ref": "defs.schema.json#/$defs/Uuid"
+    },
+    "closed_through": {
+      "$ref": "defs.schema.json#/$defs/Date"
+    },
+    "previous_closed_through": {
+      "oneOf": [
+        {
+          "$ref": "defs.schema.json#/$defs/Date"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "closed_at": {
+      "$ref": "defs.schema.json#/$defs/Timestamp"
+    }
+  }
+}
