@@ -72,6 +72,28 @@ bahi verify (this tenant)
    break one. It only reads, and it is safe to run while the API is serving. `./bin/bahi verify --tenant <id>` checks one tenant and
    `--json` prints the report as JSON. Exit code: 0 clean, 2 violations found, 1 the checks could not run.
 
+## Metrics, traces and dashboard
+
+`bahi serve` sends metrics and traces with OpenTelemetry if `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and nothing otherwise.
+
+```bash
+make dashboard                                              # Grafana and the collector, in Docker
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318    # OTLP over HTTP, not the gRPC port 4317
+go run ./cmd/bahi serve                                     # with the settings of step 9 above
+```
+
+Then open <http://localhost:3000/d/bahi-m1>. New numbers arrive every 10 seconds. To see it under load, run the concurrency
+tests in the same shell: `go test ./tests/concurrency -count=1 -concurrency.duration=30s`.
+
+![The dashboard during the concurrency tests, first with the lock strategy, then with serializable](docs/images/bahi-m1-dashboard.png)
+
+- **Metrics:** names and labels are all in `internal/telemetry/telemetry.go`. No label may hold a tenant, an account or another value
+  without a fixed set; `TestLabels` keeps the list.
+- **Traces:** in Grafana, *Explore*, *Tempo*. A posting is one request span, below it a `tx` span per attempt, and below that
+  `lock.ledger` and `lock.balances`. `trace_id` in a log line and `instance` in an error response name the same trace.
+- `bahi_lock_wait_seconds` includes the round trip to the database, so it is never zero. Under `serializable` it has no
+  `balances` series, because that strategy takes no lock before it reads them.
+
 ## Tests
 
 Run one package alone with `go test ./internal/testdb/ -race -count=1` (any package path works; `-count=1` skips the cache, `-run TestName` picks one test). A package with database tests starts its own PostgreSQL container in `TestMain` through `internal/testdb` and removes it when done.
