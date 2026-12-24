@@ -174,7 +174,7 @@ func TestAppCannotDisableProtections(t *testing.T) {
 func TestRelayPrivileges(t *testing.T) {
 	f := newFixture(t, false)
 	event := newID(t)
-	mustExecAs(t, f.tenant, insertOutbox, event, f.tenant)
+	mustExecAs(t, f.tenant, insertOutbox, event, f.tenant, exampleEvent(t))
 
 	ctx := context.Background()
 	relay := testdb.Pool(t, testdb.Relay)

@@ -1,0 +1,36 @@
+{
+  "specversion": "1.0",
+  "id": "0193f2a1-0000-7000-8000-00000000e001",
+  "source": "urn:bahi:ledger:0193f2a0-7c1e-7a00-8000-000000000001",
+  "type": "ledger.entry.posted.v1",
+  "subject": "0193f2a1-0000-7000-8000-0000000000a1",
+  "time": "2026-12-18T06:45:12.123456Z",
+  "datacontenttype": "application/json",
+  "dataschema": "urn:bahi:schema:ledger.entry.posted.v1",
+  "partitionkey": "0193f2a0-7c1e-7a00-8000-000000000001",
+  "tenantid": "0193f29f-0000-7000-8000-000000000007",
+  "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+  "data": {
+    "entry_id": "0193f2a1-0000-7000-8000-0000000000a1",
+    "ledger_id": "0193f2a0-7c1e-7a00-8000-000000000001",
+    "kind": "post",
+    "effective_date": "2026-12-18",
+    "description": "Purchase invoice INV-0042 from sup-x",
+    "external_ref": { "system": "munshi", "id": "inv-0042" },
+    "reverses_entry_id": null,
+    "resolves_entry_id": null,
+    "created_at": "2026-12-18T06:45:12.123456Z",
+    "lines": [
+      { "line_no": 1, "account_id": "0193f2a0-0000-7000-8000-000000001200", "account_code": "1200", "asset": "INR", "direction": "debit", "amount_minor": "1000000" },
+      { "line_no": 2, "account_id": "0193f2a0-0000-7000-8000-000000001310", "account_code": "1310", "asset": "INR", "direction": "debit", "amount_minor": "90000" },
+      { "line_no": 3, "account_id": "0193f2a0-0000-7000-8000-000000001311", "account_code": "1311", "asset": "INR", "direction": "debit", "amount_minor": "90000" },
+      { "line_no": 4, "account_id": "0193f2a0-0000-7000-8000-00000002100a", "account_code": "2100:sup-x", "asset": "INR", "direction": "credit", "amount_minor": "1180000" }
+    ],
+    "accounts": [
+      { "account_id": "0193f2a0-0000-7000-8000-000000001200", "version": 7 },
+      { "account_id": "0193f2a0-0000-7000-8000-000000001310", "version": 3 },
+      { "account_id": "0193f2a0-0000-7000-8000-000000001311", "version": 3 },
+      { "account_id": "0193f2a0-0000-7000-8000-00000002100a", "version": 1 }
+    ]
+  }
+}
