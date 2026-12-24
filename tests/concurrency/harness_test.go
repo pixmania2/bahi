@@ -255,7 +255,6 @@ func (e *env) expect(op string, a answer, allowed ...string) bool {
 	e.mu.Unlock()
 	ok := slices.Contains(allowed, a.String())
 	if ok && a.problem == "limit-exceeded" && a.body["account_id"] == nil {
-		ok = false
 		e.fail("%s: %s without account_id: the database CHECK refused it, so the check under the lock was wrong (R6)", op, a)
 		return false
 	}
