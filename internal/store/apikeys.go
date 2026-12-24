@@ -14,7 +14,7 @@ import (
 var ErrNotFound = errors.New("store: not found")
 
 // APIKeyByHash returns the API key whose stored hash equals keyHash, or
-// ErrNotFound.
+// ErrNotFound. It returns ErrPoolTimeout if no connection became free.
 //
 // This is the one read that does not run inside InTenantTx: it is how a
 // request's tenant is found in the first place, so there is no tenant to
@@ -23,7 +23,12 @@ var ErrNotFound = errors.New("store: not found")
 // single statement, so it needs no transaction. The caller's context bounds
 // how long it may take.
 func (s *Store) APIKeyByHash(ctx context.Context, keyHash []byte) (db.ApiKey, error) {
-	k, err := db.New(s.pool).APIKeyByHash(ctx, keyHash)
+	conn, err := s.acquire(ctx)
+	if err != nil {
+		return db.ApiKey{}, err
+	}
+	defer conn.Release()
+	k, err := db.New(conn).APIKeyByHash(ctx, keyHash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return db.ApiKey{}, ErrNotFound
 	}

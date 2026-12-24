@@ -12,15 +12,17 @@ import (
 )
 
 type Account struct {
-	ID        uuid.UUID
-	TenantID  uuid.UUID
-	LedgerID  uuid.UUID
-	Code      string
-	Name      string
-	AssetCode string
-	Type      string
-	Flags     int32
-	CreatedAt time.Time
+	ID           uuid.UUID
+	TenantID     uuid.UUID
+	LedgerID     uuid.UUID
+	Code         string
+	Name         string
+	AssetCode    string
+	Type         string
+	Flags        int32
+	CreatedAt    time.Time
+	LimitDebits  bool
+	LimitCredits bool
 }
 
 type AccountBalance struct {

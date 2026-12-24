@@ -234,7 +234,7 @@ func TestReverseValidation(t *testing.T) {
 	} {
 		wantPointers(t, b.act("k", p.ID, "reverse", body), pointers...)
 	}
-	if n := b.rows("idempotency_keys"); n != 1 {
+	if n := b.keys(); n != 1 {
 		t.Errorf("%d idempotency rows, want 1: a 400 must not use up a key", n)
 	}
 	reader := b

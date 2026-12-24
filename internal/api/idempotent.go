@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -39,6 +40,15 @@ func idempotency(r *http.Request, tenant uuid.UUID, canonical any) (store.Idempo
 	}, nil
 }
 
+// creationRenderer renders the outcome of creating a T: 201 with the body that
+// toBody makes of it, or the business failure.
+func creationRenderer[T any](ctx context.Context, toBody func(T) any) store.Renderer[T] {
+	return store.Renderer[T]{
+		Created: func(created T) (store.Response, error) { return jsonResponse(http.StatusCreated, toBody(created)) },
+		Failure: func(err error) (store.Response, bool) { return businessFailure(ctx, err) },
+	}
+}
+
 // writeOutcome answers a mutation: the stored response, new or replayed, or
 // the problem for an error that is not remembered.
 func (h *handlers) writeOutcome(w http.ResponseWriter, r *http.Request, op string, resp store.Response, err error) {
@@ -50,10 +60,9 @@ func (h *handlers) writeOutcome(w http.ResponseWriter, r *http.Request, op strin
 			"Another request with this Idempotency-Key is being processed. Retry later with the same key.", nil)
 	case isNotFound(err):
 		problem.Write(w, r, problem.NotFound, notFoundDetail, nil)
-	case errors.Is(err, store.ErrLockTimeout), errors.Is(err, store.ErrRetriesExhausted):
+	case errors.Is(err, store.ErrLockTimeout), errors.Is(err, store.ErrRetriesExhausted), errors.Is(err, store.ErrPoolTimeout):
 		h.log.WarnContext(r.Context(), "gave up on a busy ledger", slog.String("op", op), slog.String("error", err.Error()))
-		w.Header().Set("Retry-After", "1")
-		problem.Write(w, r, problem.RetryExhausted, "The ledger is busy. Nothing was stored. Retry with the same Idempotency-Key.", nil)
+		problem.WriteBusy(w, r, "The ledger is busy. Nothing was stored. Retry with the same Idempotency-Key.")
 	case err != nil:
 		h.internal(w, r, op, err)
 	default:

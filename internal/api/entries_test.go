@@ -33,6 +33,7 @@ type books struct {
 	ledger   uuid.UUID
 	accounts map[string]string // id by code
 	damaged  *bool             // set by a test that writes impossible rows on purpose
+	setup    int               // idempotency keys that newBooks used
 }
 
 func newBooks(t *testing.T) books {
@@ -57,6 +58,7 @@ func newBooks(t *testing.T) books {
 	), http.StatusCreated).Accounts {
 		b.accounts[a.Code] = a.ID.String()
 	}
+	b.setup = b.rows("idempotency_keys")
 	return b
 }
 
@@ -127,6 +129,12 @@ func (b books) rows(table string) int {
 	return count(b.t, `select count(*) from `+table+` where tenant_id = $1`, b.tenant)
 }
 
+// keys counts the idempotency keys used since newBooks.
+func (b books) keys() int {
+	b.t.Helper()
+	return b.rows("idempotency_keys") - b.setup
+}
+
 // wantBalance checks the posted totals and version of an account.
 func (b books) wantBalance(code string, debits, credits, version int) {
 	b.t.Helper()
@@ -175,10 +183,8 @@ func TestPostEntry(t *testing.T) {
 	}
 	b.wantBalance("1000", 1000, 0, 1) // two lines, one version
 	b.wantBalance("4000", 0, 1000, 1)
-	for _, table := range []string{"entries", "outbox", "idempotency_keys"} {
-		if n := b.rows(table); n != 1 {
-			t.Errorf("%d rows in %s, want 1", n, table)
-		}
+	if e, o, k := b.rows("entries"), b.rows("outbox"), b.keys(); e != 1 || o != 1 || k != 1 {
+		t.Errorf("%d entries, %d outbox rows and %d keys, want 1 of each", e, o, k)
 	}
 	if count(t, `select count(*) from entries where id = $1 and created_by = 'apikey:test'`, e.ID) != 1 {
 		t.Error("created_by is not the principal")
@@ -387,7 +393,7 @@ func TestPostEntryValidation(t *testing.T) {
 			wantPointers(t, b.post("k", tc.body), tc.pointer)
 		})
 	}
-	if n := b.rows("idempotency_keys"); n != 0 {
+	if n := b.keys(); n != 0 {
 		t.Errorf("%d idempotency rows after 400s, want 0", n)
 	}
 	b.mustPost("k", valid)
@@ -472,6 +478,7 @@ func TestUnstoredOutcomes(t *testing.T) {
 	}{
 		{store.ErrLockTimeout, problem.RetryExhausted, "1"},
 		{store.ErrRetriesExhausted, problem.RetryExhausted, "1"},
+		{store.ErrPoolTimeout, problem.RetryExhausted, "1"},
 		{store.ErrKeyInProgress, problem.IdempotencyKeyInProgress, ""},
 		{store.ErrKeyReused, problem.IdempotencyKeyReused, ""},
 		{errors.New("boom"), problem.Internal, ""},

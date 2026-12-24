@@ -13,6 +13,11 @@
 //		...
 //	}
 //
+// When the tests are done, Start checks every event in the outbox against the
+// contract's schemas, so each event a test makes Bahi write is checked. A test
+// that writes an outbox row by hand must write a valid event too. Databases
+// from NewDatabase are not checked.
+//
 // Tests share one database. They stay independent by each creating its own
 // tenant (NewTenant), not by getting a fresh database.
 //
@@ -89,7 +94,8 @@ var (
 // Start starts the container, bootstraps and migrates the database, runs the
 // package's tests and then removes the container. It returns the exit code
 // for os.Exit. If setup fails it prints why and returns 1 without running any
-// test.
+// test. It also returns 1 if the tests passed but left an event in the outbox
+// that does not fit the contract.
 func Start(m *testing.M) int {
 	// testing.Short reads the -short flag, which is only parsed inside m.Run
 	// unless we parse it ourselves first.
@@ -104,6 +110,10 @@ func Start(m *testing.M) int {
 		return 1
 	}
 	code := m.Run()
+	if err := checkEvents(context.Background(), roleURLs[Verify]); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "testdb: %v\n", err)
+		code = max(code, 1)
+	}
 	tearDown()
 	return code
 }

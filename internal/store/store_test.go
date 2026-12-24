@@ -16,12 +16,14 @@ func TestNewTimeouts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.cfg.LockTimeout != DefaultLockTimeout || s.cfg.StatementTimeout != DefaultStatementTimeout {
+	if s.cfg.LockTimeout != DefaultLockTimeout || s.cfg.StatementTimeout != DefaultStatementTimeout ||
+		s.cfg.AcquireTimeout != DefaultAcquireTimeout {
 		t.Errorf("defaults = %+v", s.cfg)
 	}
 	for _, cfg := range []Config{
 		{LockTimeout: -time.Second},
 		{StatementTimeout: time.Microsecond},
+		{AcquireTimeout: -time.Second},
 	} {
 		if _, err := New(nil, cfg); err == nil {
 			t.Errorf("New(%+v) succeeded, want an error", cfg)
