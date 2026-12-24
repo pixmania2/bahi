@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/pixmania2/bahi/internal/api/decode"
-	"github.com/pixmania2/bahi/internal/api/problem"
 	"github.com/pixmania2/bahi/internal/ledger"
 	"github.com/pixmania2/bahi/internal/store"
 )
@@ -29,7 +28,8 @@ type newAccount struct {
 	Flags []string `json:"flags"`
 }
 
-// createAccountsRequest is the contract's CreateAccountsRequest.
+// createAccountsRequest is the contract's CreateAccountsRequest. After validate
+// it is also the canonical request that the idempotency hash covers.
 type createAccountsRequest struct {
 	LedgerID string       `json:"ledger_id"`
 	Accounts []newAccount `json:"accounts"`
@@ -71,8 +71,8 @@ func toAccountResponses(accounts []store.Account) []accountResponse {
 
 // createAccounts handles POST /v1/accounts: all accounts or none.
 //
-// Checks run from cheap to expensive: the shape of the body, then the
-// ledger (404), then the assets (400), then the codes (409).
+// Checks run in the order of the W2-05 spec, E8: the shape of the body, the
+// idempotency key, the ledger (404), the assets (400), the codes (409).
 func (h *handlers) createAccounts(w http.ResponseWriter, r *http.Request) {
 	tenant, ok := h.tenant(w, r)
 	if !ok {
@@ -87,16 +87,16 @@ func (h *handlers) createAccounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	accounts, err := h.store.CreateAccounts(r.Context(), tenant, ledgerID, specs)
-	var (
-		unknown   *store.UnknownAssetsError
-		duplicate *store.DuplicateAccountCodesError
-	)
-	switch {
-	case isNotFound(err):
-		problem.Write(w, r, problem.NotFound, notFoundDetail, nil)
+	idem, err := idempotency(r, tenant, req)
+	if err != nil {
+		h.internal(w, r, "create accounts", err)
 		return
-	case errors.As(err, &unknown):
+	}
+	resp, err := h.store.CreateAccounts(r.Context(), idem, ledgerID, specs, creationRenderer(r.Context(), func(accounts []store.Account) any {
+		return createAccountsResponse{Accounts: toAccountResponses(accounts)}
+	}))
+	var unknown *store.UnknownAssetsError
+	if errors.As(err, &unknown) {
 		for i, s := range specs {
 			if slices.Contains(unknown.Codes, s.Asset) {
 				errs.add(accountPointer(i, "asset"), "is not registered for this tenant")
@@ -104,24 +104,20 @@ func (h *handlers) createAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 		errs.reject(w, r)
 		return
-	case errors.As(err, &duplicate):
-		problem.Write(w, r, problem.DuplicateCode, duplicateCodesDetail(duplicate.Codes), nil)
-		return
-	case err != nil:
-		h.internal(w, r, "create accounts", err)
-		return
 	}
-	writeJSON(w, http.StatusCreated, createAccountsResponse{Accounts: toAccountResponses(accounts)})
+	h.writeOutcome(w, r, "create accounts", resp, err)
 }
 
-// validate checks everything that needs no database and converts the
-// request to domain types.
-func (req createAccountsRequest) validate() (uuid.UUID, []ledger.AccountSpec, fieldErrors) {
+// validate checks everything that needs no database, converts the request to
+// domain types, and rewrites the ledger id and the flags in req to their
+// canonical form. The order of the accounts stays: the response follows it.
+func (req *createAccountsRequest) validate() (uuid.UUID, []ledger.AccountSpec, fieldErrors) {
 	var errs fieldErrors
 	ledgerID, ok := parseUUID(req.LedgerID)
 	if !ok {
 		errs.add("/ledger_id", "must be a UUID")
 	}
+	req.LedgerID = ledgerID.String()
 	switch n := len(req.Accounts); {
 	case n == 0:
 		errs.add("/accounts", "must have at least 1 item")
@@ -151,6 +147,7 @@ func (req createAccountsRequest) validate() (uuid.UUID, []ledger.AccountSpec, fi
 			errs.add(accountPointer(i, "code"), "appears more than once in this request")
 		}
 		seen[a.Code] = true
+		req.Accounts[i].Flags = spec.Flags.Names() // [] if there are none
 		specs[i] = spec
 	}
 	return ledgerID, specs, errs
