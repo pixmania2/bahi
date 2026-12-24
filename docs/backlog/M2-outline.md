@@ -13,13 +13,18 @@ Issue ids are provisional. "Owner" says what only the owner can write or decide.
 | M2-03 | Statement import | M2-02 | Bank profiles to support | §6.4, §7, §11 (T5, T6) |
 | M2-04 | Matcher | M2-01, M2-03 | Spec of the rules | §6.4, §9 (invariant 9) |
 | M2-05 | Breaks queue and resolve | M2-04 | Spec of the write-off | §6.4, §7, §12 |
-| M2-06 | Event schema validation | none | Approve a test dependency | §7.4 |
+| M2-06 | Pinned contract copy, event schema validation | none | Take the contract out of draft, approve a test dependency | §7.4, §17 (Q3) |
 | M2-07 | Relay | M2-06 | Approve a Kafka client | §8.4, §8.3, §11 |
 | M2-08 | Projection-consumer test | M2-07 | none | §7.4, §8.4 |
 | M2-09 | Outbox lag SLI | M2-07 | Alert threshold | §12, §10 |
 | M2-10 | Optimistic strategy | M1 benchmark | Spec, benchmark conclusions | §5, §14 |
+| M2-11 | Purge of idempotency keys | none | Review | §7.1, §11 |
+| M2-12 | Timeout for a database connection | none | Length of the timeout | §10 |
+| M2-13 | Enforce `SYSTEM_ONLY` | none | Spec of the rule | §11, §17 (Q12) |
 
-Reconciliation (01 to 05), events (06 to 09) and the strategy (10) do not depend on each other, so they can run in parallel.
+Reconciliation (01 to 05), events (06 to 09), the strategy (10) and the gaps left by M1 (11 to 13) do not depend on each
+other, so they can run in parallel. Recommended first: M2-12, because it is small and the ledger can hang without it, and M2-06,
+because the endpoints of M2-03 to M2-05 change the contract.
 
 ## Reconciliation
 
@@ -52,10 +57,11 @@ apply to it. `make demo` gains a statement and its breaks.
 
 ## Events
 
-**M2-06 · Event schema validation** ([design §7.4](../design.md#74-events-adr-0004)).
-A CI check that every event Bahi writes is valid against the CloudEvents schemas in the platform contract. M1 compares events with
-the contract's fields in Go tests, but does not run the schemas. This comes before the relay, so that a wrong event is found
-before anyone can receive it.
+**M2-06 · Pinned contract copy and event schema validation** ([design §7.4](../design.md#74-events-adr-0004), Q3 in [§17](../design.md#17-open-questions-for-the-owner)).
+A read-only copy of the platform contract in `bahi/api/`, at a tagged version, and a CI check that the copy matches the tag. Drafts are
+not copied, so the contract must leave draft first. With the schemas at hand, a second CI check validates every event that Bahi
+writes against the CloudEvents schemas. M1 compares events with the contract's fields in Go tests, but does not run the schemas.
+This comes before the relay, so that a wrong event is found before anyone can receive it.
 
 **M2-07 · Relay** ([design §8.4](../design.md#84-outbox-relay-and-ordering), [§8.3](../design.md#83-failure-in-the-middle), [ADR-0004](../adr/0004-event-publication.md)).
 `bahi relay` publishes unpublished outbox rows to Redpanda in `seq` order, as `bahi_relay`. A session advisory lock keeps a
@@ -78,12 +84,19 @@ A third value of `BAHI_CONCURRENCY_STRATEGY`: read the balance rows without a lo
 changed, otherwise run again. All suites run under it in CI, as they do for the other two, and the benchmark matrix grows from 36 to 54
 runs. The outbox insert must still follow the balance updates, or the event order of §8.4 breaks.
 
-## Not placed yet
+## Gaps left by M1
 
-Found while closing M1. None is in the M2 list, so the owner decides whether each belongs in M2.
+Found while closing M1. The original M2 list had none of them.
 
-- **Purge of idempotency keys** ([design §7.1](../design.md#71-idempotency-adr-0003-option-b)). Keys are promised for 7 days, but nothing deletes them. The role
-  `bahi_maint` exists for this.
-- **Pinned copy of the contract** (Q3 in [design §17](../design.md#17-open-questions-for-the-owner)). `bahi/api/` with a CI check, once the contract leaves draft.
-- **Enforcing `SYSTEM_ONLY`** (Q12 in [design §17](../design.md#17-open-questions-for-the-owner)). Munshi will need it for tax and stock accounts.
-- **Timeout for a database connection** ([design §10](../design.md#10-failure-modes)). When the pool is empty, a request waits until its client leaves.
+**M2-11 · Purge of idempotency keys** ([design §7.1](../design.md#71-idempotency-adr-0003-option-b), [§11](../design.md#11-security-and-threat-model)).
+Keys are promised for 7 days, but nothing deletes them, so the table only grows. A `bahi` sub-command, run on a schedule, deletes older
+keys in small batches as `bahi_maint`, the role that exists for this. A test shows that a key younger than 7 days is never deleted, and
+that `bahi verify` stays clean after a purge.
+
+**M2-12 · Timeout for a database connection** ([design §10](../design.md#10-failure-modes)).
+When the pool is empty, a request waits until its client leaves. It should give up after a fixed time and answer `503` with
+`Retry-After`, as a lock timeout does today. Nothing was stored, so the client can retry with the same key.
+
+**M2-13 · Enforce `SYSTEM_ONLY`** ([design §11](../design.md#11-security-and-threat-model), Q12 in [§17](../design.md#17-open-questions-for-the-owner)).
+Refuse a line on a `SYSTEM_ONLY` account unless the key has the scope `ledger:system`. The spec has to say whether commit, void and
+reversal need the scope too. Munshi needs this for its tax and stock accounts. It is the last of the three, because no client uses the flag yet.
