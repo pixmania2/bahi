@@ -389,10 +389,6 @@ Conventions:
 
 Every mutating request carries `Idempotency-Key`, scoped to the tenant; without the header it is refused.
 
-> **Gap in M1:** the replay described here covers entries (post, commit, void, reverse) and period closes, as invariant 6
-> says. Creating an asset, a ledger or accounts does not store the key yet: a retry after a success answers
-> `409 duplicate-code` instead of the first response. Nothing is created twice, because the names and codes are unique.
-
 **Successes and business outcomes are
 remembered**: a retry with the same key gets the same answer as the first attempt, including a `409` or
 `422`. A client that wants to try again after a failure sends a new key.
@@ -821,7 +817,6 @@ compared against.
 | No pending expiry, no partial commit | Callers must void; a capture for less than the reservation needs void plus post | Timeouts with a sweeper; partial commit that releases the remainder |
 | No hash chain | A privileged database user could rewrite a row *and* its hash | Per-ledger chain or periodic Merkle root published outside the database |
 | As-of balance reads lines | Cost grows with the number of lines after the date | Snapshot totals at each period close and read forward from the snapshot |
-| Creating assets, ledgers and accounts does not replay by key (§7.1) | A retry after a success answers `409 duplicate-code` | Store the key for these requests too |
 | Nothing in Bahi schedules `bahi purge` | Until an operator schedules it, the key table grows and keys are remembered longer than 7 days | Run it from cron or a platform scheduler |
 | Outbox rows are written but not published | No consumer sees an event until the relay exists *(M2)* | The relay of §8.4 |
 | The chart template marks no account `SYSTEM_ONLY` | In a ledger made from it, any key with `ledger:write` can post to the tax and stock accounts, and flags cannot change later | Set the flag in the template |
