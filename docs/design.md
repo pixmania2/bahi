@@ -443,7 +443,7 @@ machine-readable specifics. Rule for status codes: **422** when the request can 
 | `duplicate-code` | 409 | Account code already used in this ledger, or asset code or ledger name already used by this tenant | |
 | `close-not-forward` | 422 | `closed_through` is on or before the current watermark | `closed_through` |
 | `close-in-future` | 409 | `closed_through` is later than today in Asia/Kolkata | `today` |
-| `retry-exhausted` | 503 | Optimistic or serializable strategy gave up; safe to retry with the same key | `Retry-After` header |
+| `retry-exhausted` | 503 | The ledger is busy: the serializable strategy gave up, or a lock or a database connection took too long. Any `/v1` operation can answer it; safe to retry with the same key | `Retry-After` header |
 | `internal` | 500 | Anything else. No internals in the body; trace id in `instance` | |
 
 ### 7.4 Events (ADR-0004)
@@ -599,7 +599,7 @@ and fault tests and after every benchmark run; a benchmark result without a clea
 | Deadlock between two postings | Postgres error 40P01 | One transaction aborted | Ordered locking prevents it; if it happens, retry inside the service and count it (it means the ordering has a hole) |
 | Serialization failure / version conflict | 40001 or zero rows updated | Retry cost | Bounded retries with jitter, then `503 retry-exhausted` |
 | Lock wait on a hot account | `lock_timeout`; p99 latency | Latency, then timeouts | `lock_timeout` set per transaction; surface as 503, never hang |
-| Pool exhaustion | Acquire timeout metric | Requests queue | Bounded pool, acquire timeout, 503 |
+| Pool exhaustion | Acquire timeout metric | Requests queue | Bounded pool; a wait for a connection ends after 5 s with `503 retry-exhausted` |
 | Tenant context not set on a connection | Policy evaluates to no rows or an error | Request fails closed | Tenant set with a transaction-local setting inside the one helper that opens transactions; a test asserts a bare connection sees nothing |
 | Unbalanced entry reaches the database (domain bug) | Deferred trigger raises at commit | Request fails, nothing stored | Fix the bug; the trigger is the reason it is not an incident |
 | Balance drift | `verify` invariant 3 | Wrong balances | Should be impossible; if seen, stop writes to the ledger and rebuild totals from lines (the journal is the truth) |
@@ -671,7 +671,7 @@ No SLO targets in MVP; the SLIs are measured and shown on one dashboard.
   as an attribute). `traceparent` is stored on the outbox row and sent as an event header, so a trace
   continues into consumers.
 - **Metrics:** request duration histogram by route and status; transaction retries by strategy and reason
-  (deadlock, serialization, version conflict); lock wait histogram; pool in-use and acquire wait; outbox
+  (deadlock, serialization, version conflict); lock wait histogram; pool in-use, acquire wait and acquire timeouts; outbox
   unpublished count and lag; idempotent replays; invariant violations found by `verify` (must be zero).
 - **Logs:** `log/slog` JSON. One line per request with tenant id, route, status, duration, trace id, entry
   id. Never amounts with account identifiers together, never narration, never external ids.

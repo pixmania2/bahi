@@ -31,7 +31,7 @@ func (p Principal) HasScope(scope string) bool { return slices.Contains(p.Scopes
 // It returns an error that wraps ErrUnauthenticated when the credentials
 // are missing or not valid; the HTTP layer answers 401. Any other error
 // means authentication could not be decided (for example the database is
-// down); the HTTP layer answers 500.
+// down); the HTTP layer answers 500, or 503 for store.ErrPoolTimeout.
 type Authenticator interface {
 	Authenticate(ctx context.Context, r *http.Request) (Principal, error)
 }
