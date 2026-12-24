@@ -105,6 +105,7 @@ flowchart TB
 - [Decision records (ADRs)](docs/adr/README.md): nine accepted decisions with the options that were considered.
 - [API and event contract](api/README.md): OpenAPI and JSON Schema, still a draft. `api/` is a pinned, read-only copy; the source is in the platform repository.
 - [Backlog](docs/backlog/README.md): the issues of M1, and the [outline of M2](docs/backlog/M2-outline.md).
+- [Retro of M1](docs/retro.md): what went well, what to redo, what was learned.
 
 ## Build and run
 
