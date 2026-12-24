@@ -1,8 +1,9 @@
 # Bahi: Design Document
 
-> Status: **Draft** · Last updated: 2026-11-16
-> Every decision in this document that has an ADR is **Proposed**, not final. The ADR is the source of
-> truth once accepted; where this document and an accepted ADR disagree, the ADR wins and this document is fixed.
+> Status: **M1 "ledger core" is built**, except its benchmark (§14) · **M2 is design only** · Last updated: 2026-12-24
+> Parts marked *(M2)* do not exist in the code yet; `docs/backlog/M2-outline.md` lists them.
+> The ADRs are Accepted and are the source of truth: where this document and an accepted ADR disagree, the ADR wins
+> and this document is fixed.
 
 ## 1. Summary
 
@@ -13,7 +14,7 @@ question reliably: *what is the balance of this account, and which entries produ
 Headline guarantee: **no sequence of concurrent, retried or interrupted requests can create an unbalanced
 entry, a balance that disagrees with the journal, or a second entry for the same idempotency key.**
 Headline number: entries per second on a single hot account with zero invariant violations, measured for
-three Postgres concurrency strategies.
+two Postgres concurrency strategies in M1 and a third in M2.
 
 Bahi is the system of record for the Money Stack. The same binary also runs as the core of three simulated
 counterparties (a bank, an RTGS settlement book, a securities depository), each as a separate tenant. Bahi
@@ -70,7 +71,7 @@ with credits. Bahi stores raw debit and credit totals and derives the signed bal
 It never stores a signed balance, so there is no sign convention to get wrong in the write path.
 
 **Entry versus transfer.** Bahi's primitive is the *entry* (two or more lines). A "transfer" in payments
-vocabulary is simply a two-line entry in one asset. The API exposes entries only (open question Q7).
+vocabulary is simply a two-line entry in one asset. The API exposes entries only (Q7).
 
 **Two phases.** A pending entry reserves value without moving it: the lines sit in a pending book and reduce
 the *available* balance. A later commit moves the same amounts into the posted book; a void releases them.
@@ -143,13 +144,13 @@ goes to a suspense account until someone works out what it is.
 
 ```mermaid
 flowchart TB
-    C[Producer / client] -->|HTTP JSON + Idempotency-Key| API[api: routing, authn, problem+json, OTel]
+    C[Producer / client] -->|HTTP JSON + Idempotency-Key| API[api: routing, authn, problem+json, telemetry]
     API --> L[ledger: validation, balancing, flags, hashing]
     L --> ST[store: one transaction per mutation, sqlc queries]
     ST --> PG[(PostgreSQL 16<br/>RLS by tenant)]
     ST -->|same transaction| OB[(outbox)]
-    OB --> R[relay: single active instance] -->|at-least-once| RP[[Redpanda<br/>ledger.entries.v1]]
-    F[Statement file] --> IMP[recon: importer + bank profile] --> M[recon: matcher] --> BR[(breaks)]
+    OB --> R[M2 · relay: single active instance] -->|at-least-once| RP[[Redpanda<br/>ledger.entries.v1]]
+    F[Statement file] --> IMP[M2 · recon: importer + bank profile] --> M[M2 · recon: matcher] --> BR[(breaks)]
     M -->|read ledger lines| ST
     V[verify command] -->|invariant queries| PG
 ```
@@ -160,11 +161,13 @@ flowchart TB
 | Money | `internal/money` | `Amount{Minor int64, Asset}`, checked arithmetic, parsing at import boundaries | Use floats; wrap on overflow |
 | Ledger | `internal/ledger` | Pure domain: entry construction, per-asset balance check, flag rules, content hash | Touch the database |
 | Store | `internal/store` | Transactions, locking strategy, sqlc queries, tenant context | Decide business rules |
-| Relay | `internal/relay` | Read unpublished outbox rows, publish, mark published | Transform payloads |
-| Recon | `internal/recon` | Statement import, matching, breaks | Write entries except through the ledger package |
-| Verify | `cmd/bahi verify` | Run the invariant queries of §9 | Mutate anything |
+| Relay *(M2)* | `internal/relay` | Read unpublished outbox rows, publish, mark published | Transform payloads |
+| Recon *(M2)* | `internal/recon` | Statement import, matching, breaks | Write entries except through the ledger package |
+| Verify | `internal/verify`, run by `bahi verify` | Run the invariant queries of §9 | Mutate anything |
+| Telemetry | `internal/telemetry` | Every metric and span, in one place (§12) | Take a tenant, an account or an amount as a label |
 
-One binary, three run modes: `bahi serve`, `bahi relay`, `bahi verify`. The relay is a separate mode so
+One binary with four sub-commands: `bahi serve`, `bahi verify`, `bahi admin` (creates tenants and API keys) and
+`bahi relay` *(M2; until then it prints "not implemented" and exits 1)*. The relay is a separate mode so
 that it can run under a different database role (§11) and so that the API can scale without multiplying
 relays.
 
@@ -172,7 +175,7 @@ relays.
 of the accounts in an entry are protected (lock first, version check, or serializable retry; ADR-0001). Every
 other step of the write path is shared. This is deliberately *not* a storage-engine interface (see §15).
 
-**Ports.** Bahi has two outward ports: `EventPublisher` (Redpanda adapter; in-memory fake for unit tests) and
+**Ports** *(M2)*. Bahi will have two outward ports: `EventPublisher` (Redpanda adapter; in-memory fake for unit tests) and
 `StatementSource` (file upload in MVP). Neither knows about any simulator.
 
 ## 6. Data model
@@ -183,7 +186,10 @@ All tables carry `tenant_id` and an RLS policy unless stated (ADR-0010).
 ### 6.1 Tenancy, assets, accounts
 
 ```sql
-tenants        (id uuid pk, name text unique, created_at timestamptz)
+tenants        (id uuid pk, name text unique, created_at timestamptz)   -- no RLS: only `bahi admin` writes it
+
+api_keys       (id uuid pk, tenant_id, key_hash bytea unique,           -- SHA-256(pepper || key); never the key
+                scopes text[], label text, created_at, revoked_at)      -- no RLS: read before the tenant is known
 
 ledgers        (id uuid pk, tenant_id, name text, created_at,
                 closes bigint not null default 0,                       -- raised by every close (W5-04)
@@ -195,8 +201,11 @@ assets         (tenant_id, code text, kind text check (kind in ('currency','secu
 
 accounts       (id uuid pk, tenant_id, ledger_id, code text, name text, asset_code text,
                 type text check (type in ('asset','liability','equity','income','expense')),
-                flags int not null default 0, created_at,
+                flags int not null default 0 check (flags between 0 and 7), created_at,
+                limit_debits  boolean generated always as ((flags & 1) <> 0) stored,
+                limit_credits boolean generated always as ((flags & 2) <> 0) stored,
                 unique (ledger_id, code), unique (tenant_id, id),
+                unique (tenant_id, id, limit_debits, limit_credits),    -- target of the key from account_balances
                 foreign key (tenant_id, ledger_id)  references ledgers (tenant_id, id),
                 foreign key (tenant_id, asset_code) references assets  (tenant_id, code))
 
@@ -209,6 +218,8 @@ account_balances (account_id uuid pk, tenant_id,
                 limit_credits boolean not null,   -- copy of flag CREDITS_MUST_NOT_EXCEED_DEBITS
                 closed boolean not null default false,
                 version bigint not null default 0,
+                foreign key (tenant_id, account_id, limit_debits, limit_credits)
+                  references accounts (tenant_id, id, limit_debits, limit_credits),
                 check (not limit_debits  or debits_posted  + debits_pending  <= credits_posted),
                 check (not limit_credits or credits_posted + credits_pending <= debits_posted))
 ```
@@ -226,7 +237,8 @@ Points that matter:
   (`docs/specs/W5-04-serializable-strategy.md`).
 - **Flags are immutable** after creation: `DEBITS_MUST_NOT_EXCEED_CREDITS`, `CREDITS_MUST_NOT_EXCEED_DEBITS`,
   `SYSTEM_ONLY`. The two limit flags are copied to `account_balances` so that a `CHECK` constraint can
-  enforce them. The check counts pending amounts on the limited side, so a reservation cannot be overdrawn
+  enforce them, and a foreign key that includes them keeps the copies equal to the flags
+  (migration 00006). The check counts pending amounts on the limited side, so a reservation cannot be overdrawn
   either. Closing an account is state (`closed`), not a flag.
 - **Composite foreign keys include `tenant_id`.** Foreign-key checks run with the table owner's rights and
   ignore RLS. Without `tenant_id` in the key, tenant A could reference tenant B's account by guessing its id
@@ -304,7 +316,9 @@ outbox         (seq bigint generated always as identity primary key,
 -- No RLS. Application role: INSERT only. Relay role: SELECT, UPDATE (published_at), DELETE.
 ```
 
-### 6.4 Reconciliation (v1)
+### 6.4 Reconciliation (v1, *M2*)
+
+None of these tables exists yet.
 
 ```sql
 bank_profiles    (id, tenant_id, name, column_map jsonb, date_format text, ...)
@@ -337,8 +351,10 @@ express. Paths are under `/v1`.
 | Method | Path | Purpose | Idempotency-Key |
 |--------|------|---------|-----------------|
 | POST | `/ledgers` | Create a ledger, optionally from a template | required |
+| GET | `/ledgers/{id}` | Ledger with its close watermark | n/a |
 | POST | `/assets` | Register an asset for the tenant | required |
 | POST | `/accounts` | Create accounts (batch, all or nothing) | required |
+| GET | `/accounts/{id}` | Account with its flags and whether it is closed | n/a |
 | POST | `/entries` | Post an entry (`mode: post`) or create a pending one (`mode: pending`) | required |
 | POST | `/entries/{id}/commit` | Commit a pending entry (body: `effective_date`) | required |
 | POST | `/entries/{id}/void` | Void a pending entry | required |
@@ -347,10 +363,10 @@ express. Paths are under `/v1`.
 | GET | `/accounts/{id}/balance?as_of=` | Posted, pending, available | n/a |
 | GET | `/accounts/{id}/statement?from=&to=&cursor=` | Posted lines with running balance | n/a |
 | POST | `/ledgers/{id}/close` | Move the close watermark to `closed_through` | required |
-| POST | `/recon/statements` | Upload a statement file | required |
-| POST | `/recon/statements/{id}/match` | Run the matcher | required |
-| GET | `/recon/breaks?status=open` | Breaks queue | n/a |
-| POST | `/recon/breaks/{id}/resolve` | Manual match or write-off to suspense | required |
+| POST | `/recon/statements` | *(M2)* Upload a statement file | required |
+| POST | `/recon/statements/{id}/match` | *(M2)* Run the matcher | required |
+| GET | `/recon/breaks?status=open` | *(M2)* Breaks queue | n/a |
+| POST | `/recon/breaks/{id}/resolve` | *(M2)* Manual match or write-off to suspense | required |
 
 Conventions:
 
@@ -359,8 +375,8 @@ Conventions:
   the full `int64` range: digits only, no leading zeros, no fraction or exponent, a leading `-` only on
   signed fields such as balances. A JSON number in an amount field is rejected (ADR-0008, Q15 decided
   2026-12-18).
-- **Account addressing in lines**: by `account_id`, or by `account_code` within the entry's ledger (open
-  question Q6). Producers think in codes; ids are stable across renames.
+- **Account addressing in lines**: by `account_id`, or by `account_code` within the entry's ledger
+  (Q6). Producers think in codes; ids are stable across renames.
 - **Tenant** comes from the authenticated principal, never from the body, path or a header set by the client.
 - **Pagination**: opaque cursor, keyset on `(effective_date, entry_id, line_no)`. The statement cursor also
   carries the opening and running balances so that a page does not recompute from the start, and the account
@@ -370,7 +386,13 @@ Conventions:
 
 ### 7.1 Idempotency (ADR-0003, option B)
 
-Every mutating request carries `Idempotency-Key`, scoped to the tenant. **Successes and business outcomes are
+Every mutating request carries `Idempotency-Key`, scoped to the tenant; without the header it is refused.
+
+> **Gap in M1:** the replay described here covers entries (post, commit, void, reverse) and period closes, as invariant 6
+> says. Creating an asset, a ledger or accounts does not store the key yet: a retry after a success answers
+> `409 duplicate-code` instead of the first response. Nothing is created twice, because the names and codes are unique.
+
+**Successes and business outcomes are
 remembered**: a retry with the same key gets the same answer as the first attempt, including a `409` or
 `422`. A client that wants to try again after a failure sends a new key.
 
@@ -397,7 +419,8 @@ The key goes through two transactions:
 
 "Same request" means equal SHA-256 over method, route and the canonical re-serialisation of the *validated*
 request, not the raw bytes. The stored response is the body as it was at creation; it does not track later
-state. Keys are kept for 7 days and purged by a maintenance job; the unique external reference is the second
+state. Keys are to be kept for 7 days and then purged by a maintenance job. The job is not built, so M1 keeps every key;
+only its database role exists (`bahi_maint`, §11). The unique external reference is the second
 line of defence after purge.
 
 ### 7.2 Time
@@ -415,8 +438,8 @@ line of defence after purge.
 
 ### 7.3 Errors
 
-RFC 9457 `application/problem+json`. `type` is a stable identifier per problem (URI scheme: open question
-Q8), `title` is fixed per type, `detail` is human-readable and may change, extension members carry the
+RFC 9457 `application/problem+json`. `type` is a stable identifier per problem, `urn:bahi:problem:<slug>`
+(Q8), `title` is fixed per type, `detail` is human-readable and may change, extension members carry the
 machine-readable specifics. Rule for status codes: **422** when the request can never succeed as written;
 **409** when it conflicts with current state and might succeed later or with a different key.
 
@@ -425,7 +448,7 @@ machine-readable specifics. Rule for status codes: **422** when the request can 
 | `validation-failed` | 400 | Malformed JSON, missing field, wrong type, non-integer amount | `errors[]` (pointer, reason) |
 | `idempotency-key-missing` | 400 | Mutation without the header | |
 | `unauthenticated` | 401 | No or invalid credentials | |
-| `forbidden` | 403 | Principal lacks the scope (e.g. `SYSTEM_ONLY` account) | |
+| `forbidden` | 403 | Principal lacks the scope that the endpoint needs | |
 | `not-found` | 404 | Unknown id, **or an id that belongs to another tenant** | |
 | `unbalanced-entry` | 422 | Debits and credits differ for an asset | `asset`, `debits_minor`, `credits_minor` |
 | `invalid-entry` | 422 | Fewer than two lines, too many lines, amounts that take a sum or an account total past `int64` | |
@@ -443,7 +466,7 @@ machine-readable specifics. Rule for status codes: **422** when the request can 
 | `duplicate-code` | 409 | Account code already used in this ledger, or asset code or ledger name already used by this tenant | |
 | `close-not-forward` | 422 | `closed_through` is on or before the current watermark | `closed_through` |
 | `close-in-future` | 409 | `closed_through` is later than today in Asia/Kolkata | `today` |
-| `retry-exhausted` | 503 | The ledger is busy: the serializable strategy gave up, or a lock or a database connection took too long. Any `/v1` operation can answer it; safe to retry with the same key | `Retry-After` header |
+| `retry-exhausted` | 503 | A lock wait timed out, or the serializable strategy gave up after its last attempt; safe to retry with the same key | `Retry-After` header |
 | `internal` | 500 | Anything else. No internals in the body; trace id in `instance` | |
 
 ### 7.4 Events (ADR-0004)
@@ -528,6 +551,8 @@ sequenceDiagram
 
 ### 8.4 Outbox relay and ordering
 
+The relay is M2. The rule for the write path below, outbox insert after the balance locks, already holds and is tested.
+
 The relay holds a session advisory lock so that only one instance is active. In a loop it reads a batch of
 rows `where published_at is null order by seq`, publishes them in that order with an idempotent producer,
 waits for acknowledgement, then sets `published_at`. It keeps no high-water mark: a sequence value is
@@ -596,18 +621,18 @@ and fault tests and after every benchmark run; a benchmark result without a clea
 |---------|-----------|--------|------------|
 | Process killed mid-transaction | Connection reset; Postgres rolls back | None on data | Client retries with the same key (§8.3) |
 | Response lost after commit | Client timeout | Client does not know the outcome | Retry replays the stored response |
-| Deadlock between two postings | Postgres error 40P01 | One transaction aborted | Ordered locking prevents it; if it happens, retry inside the service and count it (it means the ordering has a hole) |
-| Serialization failure / version conflict | 40001 or zero rows updated | Retry cost | Bounded retries with jitter, then `503 retry-exhausted` |
+| Deadlock between two postings | Postgres error 40P01 | One transaction aborted | Ordered locking prevents it. It is counted under every strategy. Lock first does not retry it, because it means the ordering has a hole: the request gets a `500` and nothing is stored. Serializable retries it like any conflict |
+| Serialization failure (serializable strategy) | 40001, from a statement or from `COMMIT` | Retry cost | At most 10 attempts with a random wait, then `503 retry-exhausted` (spec W5-04) |
 | Lock wait on a hot account | `lock_timeout`; p99 latency | Latency, then timeouts | `lock_timeout` set per transaction; surface as 503, never hang |
-| Pool exhaustion | Acquire timeout metric | Requests queue | Bounded pool; a wait for a connection ends after 5 s with `503 retry-exhausted` |
+| Pool exhaustion | Metrics: connections in use, time to get one | Requests queue for a connection | Bounded pool. There is no acquire timeout in M1, so a request waits until a connection is free or its client leaves |
 | Tenant context not set on a connection | Policy evaluates to no rows or an error | Request fails closed | Tenant set with a transaction-local setting inside the one helper that opens transactions; a test asserts a bare connection sees nothing |
 | Unbalanced entry reaches the database (domain bug) | Deferred trigger raises at commit | Request fails, nothing stored | Fix the bug; the trigger is the reason it is not an incident |
 | Balance drift | `verify` invariant 3 | Wrong balances | Should be impossible; if seen, stop writes to the ledger and rebuild totals from lines (the journal is the truth) |
-| Broker down | Outbox lag SLI | Events delayed; ledger unaffected | Relay retries with backoff; outbox grows; alert on age of oldest unpublished row |
-| Duplicate event | Consumer sees a known `id` | None if consumers dedupe | Contract states at-least-once |
-| Poison outbox row (publish always fails) | Same row at the head for N attempts | Blocks every later event | Stop and alert. Skipping would break ordering; a dead-letter path is future work |
+| Broker down *(M2)* | Outbox lag SLI | Events delayed; ledger unaffected | Relay retries with backoff; outbox grows; alert on age of oldest unpublished row |
+| Duplicate event *(M2)* | Consumer sees a known `id` | None if consumers dedupe | Contract states at-least-once |
+| Poison outbox row (publish always fails) *(M2)* | Same row at the head for N attempts | Blocks every later event | Stop and alert. Skipping would break ordering; a dead-letter path is future work |
 | Idempotency keys purged, client retries very late | Key not found | Possible duplicate | Unique `external_ref` rejects it for producers that send one |
-| Same statement uploaded twice | Unique `(bank_account_id, file_sha256)` | None | Second upload returns the first import |
+| Same statement uploaded twice *(M2)* | Unique `(bank_account_id, file_sha256)` | None | Second upload returns the first import |
 | Period closed while a posting is in flight | Ledger lock | Close waits | By design (§8.5) |
 | Clock skew between app instances | n/a | Entry ids not strictly time-ordered across instances | Nothing depends on id order for correctness (ADR-0009) |
 | Disk full / Postgres down | Health check | Full outage | Out of scope for MVP beyond failing cleanly |
@@ -625,9 +650,9 @@ migrations; an attacker with a stolen API credential; a bug in Bahi itself.
 | Role | Used by | Privileges | RLS |
 |------|---------|------------|-----|
 | `bahi_owner` | Migrations only | Owns all objects | Tables use `FORCE ROW LEVEL SECURITY`, so even the owner is filtered |
-| `bahi_app` | `bahi serve` | `SELECT, INSERT` on ledger tables; `UPDATE` only on `account_balances` and the column `ledgers.closes`; `INSERT` on `outbox`; full DML on recon tables and `idempotency_keys` (no `DELETE`) | Subject to RLS |
-| `bahi_relay` | `bahi relay` | `SELECT, UPDATE (published_at), DELETE` on `outbox`; nothing else | `outbox` has no RLS |
-| `bahi_maint` | Purge job | `SELECT, DELETE` on `idempotency_keys`; nothing else | `BYPASSRLS`, which is safe only because the grant is one table |
+| `bahi_app` | `bahi serve` | `SELECT, INSERT` on ledger tables; `UPDATE` only on `account_balances` and the column `ledgers.closes`; `INSERT` on `outbox`; `SELECT, INSERT, UPDATE` on `idempotency_keys`; `SELECT` on `tenants` and `api_keys`. *(M2)* the recon tables | Subject to RLS |
+| `bahi_relay` | `bahi relay` *(M2)* | `SELECT, UPDATE (published_at), DELETE` on `outbox`; nothing else | `outbox` has no RLS |
+| `bahi_maint` | Purge job *(not built)* | `SELECT, DELETE` on `idempotency_keys`; nothing else | `BYPASSRLS`, which is safe only because the grant is one table |
 | `bahi_verify` | `bahi verify` | `SELECT` everywhere | `BYPASSRLS`; read-only |
 
 The policy on every tenant table is `tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid`.
@@ -643,15 +668,14 @@ the next.
 | T2 | A stolen or buggy application credential rewrites history (tampering, repudiation) | No `UPDATE`/`DELETE` on journal tables for `bahi_app`; content hash; `created_by` on every entry | Privilege tests run as `bahi_app` |
 | T3 | Replay or duplicate submission moves money twice (tampering) | Idempotency keys; unique external reference | §8.2, §8.3 tests |
 | T4 | Client supplies the tenant (spoofing, elevation) | Tenant only from the authenticated principal | API test: tenant fields in the body are rejected as unknown fields |
-| T5 | SQL injection through account codes, narration, statement files | sqlc with bound parameters only; no dynamic SQL; statement parser treats every cell as data | Lint rule; fuzz the CSV importer |
-| T6 | Resource exhaustion with huge entries or statement files (denial of service) | Caps: lines per entry, batch size, body size, file size; `statement_timeout` and `lock_timeout` | Limit tests |
+| T5 | SQL injection through account codes, narration, statement files | sqlc with bound parameters only; no dynamic SQL; *(M2)* the statement parser treats every cell as data | `gosec` in `make lint`; *(M2)* fuzz the CSV importer |
+| T6 | Resource exhaustion with huge entries or statement files (denial of service) | Caps: lines per entry, batch size, body size, *(M2)* file size; `statement_timeout` and `lock_timeout` | Limit tests |
 | T7 | Leaking identifiers or narration into logs and traces | Structured logging with an allow-list of fields; narration and external ids never logged | Log test on the request path |
 
-**Authentication in MVP** is an open question (Q5). The proposal is a small `Authenticator` interface that
-yields `{tenant_id, subject, scopes}`, implemented first with hashed static API keys and later with OIDC
-JWT validation, so the ledger is not blocked on running an identity provider. Scopes needed in MVP:
-`ledger:read`, `ledger:write`, `ledger:system` (may post to `SYSTEM_ONLY` accounts), `ledger:close`,
-`recon:write`.
+**Authentication** (Q5) is a small `Authenticator` interface that yields `{tenant_id, subject, scopes}`. M1 implements
+it with hashed static API keys, which `bahi admin` creates and revokes; OIDC JWT validation can follow behind the same
+interface. Scopes: `ledger:read`, `ledger:write` and `ledger:close`. `ledger:system` (may post to `SYSTEM_ONLY` accounts)
+can be granted but is not checked yet (Q12). `recon:write` arrives with M2.
 
 **Secrets:** database URLs and API key pepper from the environment; `.env` is ignored by git;
 `.env.example` documents the names.
@@ -662,33 +686,35 @@ JWT validation, so the ledger is not blocked on running an identity provider. Sc
 |-----|------------|--------------|
 | Post latency | p99 of `POST /v1/entries` server time, successful requests | The headline path |
 | Write error rate | 5xx share of mutating requests (503 `retry-exhausted` counted separately) | Separates "broken" from "contended" |
-| Outbox lag | Age of the oldest row with `published_at is null` | The only signal that consumers are falling behind |
-| Open break age *(recon)* | Age of the oldest open break | Old breaks are the business risk reconciliation exists to expose |
+| Outbox lag *(M2)* | Age of the oldest row with `published_at is null` | The only signal that consumers are falling behind |
+| Open break age *(M2)* | Age of the oldest open break | Old breaks are the business risk reconciliation exists to expose |
 
-No SLO targets in MVP; the SLIs are measured and shown on one dashboard.
+No SLO targets in MVP. The SLIs that M1 can measure are on one dashboard (`make dashboard`). The names of all metrics and
+spans are in `internal/telemetry/telemetry.go`.
 
 - **Traces:** one span per request, child spans for the transaction and for lock acquisition (lock wait time
-  as an attribute). `traceparent` is stored on the outbox row and sent as an event header, so a trace
+  as an attribute). `traceparent` is stored on the outbox row and is to be sent as an event header *(M2)*, so that a trace
   continues into consumers.
 - **Metrics:** request duration histogram by route and status; transaction retries by strategy and reason
-  (deadlock, serialization, version conflict); lock wait histogram; pool in-use, acquire wait and acquire timeouts; outbox
-  unpublished count and lag; idempotent replays; invariant violations found by `verify` (must be zero).
-- **Logs:** `log/slog` JSON. One line per request with tenant id, route, status, duration, trace id, entry
-  id. Never amounts with account identifiers together, never narration, never external ids.
+  (deadlock, serialization), retries exhausted and deadlocks; lock wait histogram; pool in-use and acquire wait;
+  idempotent replays. *(M2)* outbox unpublished count and lag. `bahi verify` reports violations through its output and
+  exit code, not as a metric.
+- **Logs:** `log/slog` JSON. One line per request with method, route, status, duration, request id, trace id and
+  tenant id. Never amounts with account identifiers together, never narration, never external ids.
 
 ## 13. Testing strategy
 
 | Layer | What it proves | How | Runs |
 |-------|----------------|-----|------|
-| Unit | Money parsing and checked arithmetic; entry construction; flag rules; hash canonicalisation; matching rules | Table-driven `go test`; vectors listed in `docs/reference/from-accounting-product.md` §5 | Every push |
+| Unit | Money parsing and checked arithmetic; entry construction; flag rules; hash canonicalisation; *(M2)* matching rules | Table-driven `go test`; vectors listed in `docs/reference/from-accounting-product.md` §5 | Every push |
 | Property (pure) | Any generated entry either fails construction or balances per asset; an entry followed by its reversal leaves every account's net balance unchanged | `rapid` over the domain package, no database | Every push |
 | Property (stateful) | Invariants 1 to 8, 11, 12 and 14 after any sequence of create account, post, pending, commit, void, reverse, close, retry-with-same-key | `rapid` state machine against real Postgres with an in-memory reference model; after each step compare balances with the model, at the end run `verify` | Every push, small budget; nightly, large budget |
 | Integration | Each endpoint's success and every problem type in §7.3; pagination; as-of balances | Testcontainers Postgres, real HTTP handler | Every push |
 | Tenancy | Invariant 10: read, write, foreign key and unique-conflict attacks from tenant A against tenant B; bare connection sees nothing; privileges of each role | Testcontainers, connecting as the real roles | Every push |
 | Concurrency | Invariants under 64 to 256 goroutines: one hot limited account; many uniform accounts; racing commit/void; racing post/close; same key from N clients | Go test with `-race`, then `verify` | Every push (short), nightly (long) |
 | Fault | §8.3 rows 1 to 3; the relay rows follow with the relay in M2 | Two test hooks in the store: terminate the transaction's backend before `COMMIT` (`pg_terminate_backend`), and close the client's connection after it | Every push; nightly, 20 times |
-| Golden | CSV importer per bank profile | Fixture files, synthetic | Every push |
-| End to end | `make demo`: create tenant and ledger, post a month of synthetic activity, import a statement, show breaks, run `verify` | Script | Every push |
+| Golden *(M2)* | CSV importer per bank profile | Fixture files, synthetic | Every push |
+| End to end | `make demo`: create tenant and ledger, post three months of synthetic activity, reserve, reverse, close a month, run `verify`. *(M2)* import a statement and show breaks | Script | Every push |
 
 Decisions inside the strategy:
 
@@ -758,13 +784,13 @@ The owner replaces them with baselines after the first run and writes the conclu
 
 ## 15. Alternatives considered
 
-Details, options and evidence live in the ADRs (`docs/adr/`). All are **Proposed**.
+Details, options and evidence live in the ADRs (`docs/adr/`). All are **Accepted** (2026-12-18) except the two reserved numbers.
 
-| ADR | Decision area | Proposed direction | Main alternative rejected in the proposal |
+| ADR | Decision area | Decision | Main alternative rejected |
 |-----|---------------|--------------------|-------------------------------------------|
-| 0001 | Concurrency and isolation | READ COMMITTED with balance rows locked in account-id order; optimistic and serializable kept behind a switch for the benchmark | SERIALIZABLE everywhere |
+| 0001 | Concurrency and isolation | READ COMMITTED with balance rows locked in account-id order; serializable behind a switch for the benchmark, optimistic in M2 | SERIALIZABLE everywhere |
 | 0002 | Balance storage | Materialised totals in a narrow `account_balances` row, updated in the posting transaction | Compute from lines on read |
-| 0003 | Idempotency | Key row written in the mutation's transaction; only successes are remembered | Two-step key with an in-progress state and stored failures |
+| 0003 | Idempotency | Two-step key with an in-progress state and a lease; successes and business refusals (`409`, `422`) are remembered | Key row written in the mutation's transaction, remembering only successes |
 | 0004 | Event publication | Outbox table with a single polling relay | Change data capture |
 | 0005 | Immutability and two-phase state | Insert-only journal; commit and void are entries; status is derived | `status` column updated in place |
 | 0006 | *(reserved)* TigerBeetle engine | Not drafted; stretch | |
@@ -794,10 +820,14 @@ compared against.
 | No pending expiry, no partial commit | Callers must void; a capture for less than the reservation needs void plus post | Timeouts with a sweeper; partial commit that releases the remainder |
 | No hash chain | A privileged database user could rewrite a row *and* its hash | Per-ledger chain or periodic Merkle root published outside the database |
 | As-of balance reads lines | Cost grows with the number of lines after the date | Snapshot totals at each period close and read forward from the snapshot |
-| Failed requests are not remembered by key | A retry after a state-dependent failure can succeed | Two-step keys that also store failures, with recovery for abandoned keys |
+| Creating assets, ledgers and accounts does not replay by key (§7.1) | A retry after a success answers `409 duplicate-code` | Store the key for these requests too |
+| Idempotency keys are never purged | The table grows; keys are remembered longer than the promised 7 days | The purge job, as `bahi_maint` |
+| Outbox rows are written but not published | No consumer sees an event until the relay exists *(M2)* | The relay of §8.4 |
+| `SYSTEM_ONLY` is stored but not enforced | Any key with `ledger:write` can post to such an account | Check the `ledger:system` scope when posting |
+| All tenants share one database (ADR-0010) | No performance isolation; a database superuser sees every tenant | Separate databases for tenants that need it |
 | Effective date is not checked against any clock | A producer bug can date entries years away | Optional guard against a configured business clock |
 | Reconciliation is one-to-one, exact amount, CSV only | Split and combined payments become breaks | Many-to-many matching, scored narration matching, MT940 and camt.053 |
-| Authentication is static keys (if Q5 is accepted) | No rotation, no user identity | OIDC with scopes |
+| Authentication is static keys | Rotation is by hand (create a key, revoke the old one); no user identity | OIDC with scopes |
 | Tenants are created by an operator command | No self-service | Admin API |
 
 ## 17. Open questions for the owner
@@ -806,16 +836,16 @@ compared against.
 |---|----------|----------|--------|
 | Q1 | Goals G1 to G10 are more than a five-week part-time MVP in a language being learned alongside. Split? | **Decided 2026-11-16: split** (see §2, Milestones) | Backlog |
 | Q2 | Accept the tighter wording of invariants 2, 5, 6 and the proposed invariants 10 to 13 (§9)? | **Decided 2026-12-23:** the owner approved the wording of invariants 1 to 14 as it now stands in §9 | Tests, write-up |
-| Q3 | Where does the contract live: `bahi/api/` or the platform repo's `contracts/`? Two editable copies will drift | **Decided 2026-12-18:** source in the platform repo, vendored read-only into `bahi/api/` at a pinned version and checked in CI | Contracts |
-| Q4 | Must a reversal obey limit flags? If yes, reversing a deposit that was already spent fails | Yes in MVP (fail with `limit-exceeded`); revisit when the simulated bank needs forced reversals | Reversal issue |
+| Q3 | Where does the contract live: `bahi/api/` or the platform repo's `contracts/`? Two editable copies will drift | **Decided 2026-12-18:** source in the platform repo, vendored read-only into `bahi/api/` at a pinned version and checked in CI. Not done yet: the contract is a draft, and drafts are not vendored | Contracts |
+| Q4 | Must a reversal obey limit flags? If yes, reversing a deposit that was already spent fails | **Built as proposed (W4-01).** Yes in MVP (fail with `limit-exceeded`); revisit when the simulated bank needs forced reversals | Reversal issue |
 | Q5 | MVP authentication and tenant provisioning | **Decided 2026-12-18:** static hashed API keys behind an `Authenticator` interface; tenants and keys created by an operator command; OIDC later. Unblocks W2-01 | Week 1 |
 | Q6 | May entry lines address accounts by code as well as id? | **Decided 2026-12-18:** yes, exactly one of `account_id` or `account_code` per line | Contracts |
 | Q7 | Entries only, or also a `/transfers` convenience resource for two-line entries? | **Decided 2026-12-18:** entries only. One write path to test | Contracts |
 | Q8 | Problem `type` URI scheme. Changing it later is a breaking change | **Decided 2026-12-18:** `urn:bahi:problem:<slug>` (no domain yet, D14 open) | Contracts |
-| Q9 | Guard against far-future or far-past effective dates? | None in MVP (callers may run on a simulated clock); document it | Posting issue |
+| Q9 | Guard against far-future or far-past effective dates? | **Built as proposed.** None in MVP (callers may run on a simulated clock); document it | Posting issue |
 | Q10 | Idempotency key format and retention; status for key reuse | **Decided 2026-12-18:** opaque string up to 255 characters (UUID recommended); 7 days; `409` | Contracts |
-| Q11 | Account codes: the platform's example request uses codes (`5100-purchases`, `2310-input-cgst`) that disagree with the chart in `docs/reference/` | The reference chart wins; fix the example when the contract is written | Template issue |
-| Q12 | `SYSTEM_ONLY` in MVP? It needs scopes to mean anything | Keep the flag bit reserved; enforce it when authentication has scopes | Week 1 |
+| Q11 | Account codes: the platform's example request uses codes (`5100-purchases`, `2310-input-cgst`) that disagree with the chart in `docs/reference/` | **Built as proposed (W2-03).** The reference chart wins; fix the example when the contract is written | Template issue |
+| Q12 | `SYSTEM_ONLY` in MVP? It needs scopes to mean anything | **Built as proposed (W2-03).** Keep the flag bit reserved; enforce it when authentication has scopes | Week 1 |
 | Q13 | Event partition key. An entry touches several accounts, so "key by account" cannot apply to entry events | **Decided 2026-12-18:** key by ledger, with the per-account ordering guarantee of §8.4 | Contracts |
-| Q14 | Cap on lines per entry and accounts per batch | 500 lines; 1,000 accounts | Contracts |
+| Q14 | Cap on lines per entry and accounts per batch | **Built as proposed (W2-03, W2-05).** 500 lines; 1,000 accounts | Contracts |
 | Q15 | Amounts on the wire: JSON number, JSON string, or number with a documented bound (ADR-0008) | **Decided 2026-12-18: base-10 integer strings** over the full `int64` range (owner chose against the earlier proposal of a number bounded at 2^53 − 1) | Contracts |
