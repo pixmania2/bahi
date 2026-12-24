@@ -10,6 +10,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pixmania2/bahi/internal/telemetry"
 )
 
 // Default timeouts for every transaction InTenantTx opens.
@@ -34,6 +36,8 @@ type Config struct {
 	Strategy Strategy
 	// Attempts is how often Serializable runs a mutation (DefaultAttempts).
 	Attempts int
+	// Telemetry records retries, lock waits and replays (nil: nothing is).
+	Telemetry *telemetry.Telemetry
 	// Hooks is for the fault tests only. Leave it nil.
 	Hooks Hooks
 }
@@ -74,6 +78,9 @@ func New(pool *pgxpool.Pool, cfg Config) (*Store, error) {
 	if cfg.Attempts < 0 {
 		return nil, fmt.Errorf("store: the number of attempts must not be negative (%d)", cfg.Attempts)
 	}
+	if cfg.Telemetry == nil {
+		cfg.Telemetry = telemetry.Off()
+	}
 	strategy, ok := strategies[cfg.Strategy]
 	if !ok {
 		return nil, fmt.Errorf("store: unknown concurrency strategy %q, want one of: %s", cfg.Strategy, strategyNames())
@@ -87,7 +94,8 @@ func New(pool *pgxpool.Pool, cfg Config) (*Store, error) {
 		return nil, fmt.Errorf("store: timeouts must be at least 1ms (lock %v, statement %v)",
 			cfg.LockTimeout, cfg.StatementTimeout)
 	}
-	return &Store{pool: pool, cfg: cfg, strategy: strategy}, nil
+	cfg.Telemetry.InitStrategy(context.Background(), string(cfg.Strategy))
+	return &Store{pool: pool, cfg: cfg, strategy: strategy.observed(cfg.Telemetry)}, nil
 }
 
 // InTenantTx runs fn in one READ COMMITTED transaction scoped to tenantID.

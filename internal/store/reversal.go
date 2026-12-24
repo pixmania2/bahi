@@ -27,7 +27,7 @@ type ReverseInput struct {
 // Errors are those of PostEntry, and ErrNotFound if the tenant has no such
 // entry. ErrNotFound is not stored under the idempotency key.
 func (s *Store) ReverseEntry(ctx context.Context, m Idempotency, in ReverseInput, render EntryRenderer) (Response, error) {
-	return s.mutate(ctx, m, render.Failure, func(tx pgx.Tx) (Response, uuid.UUID, error) {
+	return s.mutate(ctx, m, render.Failure, func(ctx context.Context, tx pgx.Tx) (Response, uuid.UUID, error) {
 		e, err := reverse(ctx, db.New(tx), s.strategy, m.Tenant, in)
 		if err != nil {
 			return Response{}, uuid.Nil, err

@@ -9,6 +9,7 @@ import (
 
 	"github.com/pixmania2/bahi/internal/ledger"
 	"github.com/pixmania2/bahi/internal/store/db"
+	"github.com/pixmania2/bahi/internal/telemetry"
 )
 
 // CloseNotForwardError is close-not-forward: the ledger is already closed
@@ -57,8 +58,8 @@ type CloseRenderer struct {
 // Errors are those of PostEntry, and ErrNotFound if the tenant has no such
 // ledger. ErrNotFound is not stored under the idempotency key.
 func (s *Store) ClosePeriod(ctx context.Context, m Idempotency, in CloseInput, render CloseRenderer) (Response, error) {
-	return s.mutate(ctx, m, render.Failure, func(tx pgx.Tx) (Response, uuid.UUID, error) {
-		c, err := closePeriod(ctx, db.New(tx), m.Tenant, in)
+	return s.mutate(ctx, m, render.Failure, func(ctx context.Context, tx pgx.Tx) (Response, uuid.UUID, error) {
+		c, err := closePeriod(ctx, db.New(tx), s.cfg.Telemetry, m.Tenant, in)
 		if err != nil {
 			return Response{}, uuid.Nil, err
 		}
@@ -78,8 +79,10 @@ func (s *Store) ClosePeriod(ctx context.Context, m Idempotency, in CloseInput, r
 //  3. Check the date, write the close and its event.
 //
 // Open pending entries are not looked at: they do not block a close.
-func closePeriod(ctx context.Context, q *db.Queries, tenant uuid.UUID, in CloseInput) (PeriodClose, error) {
-	found, err := lockLedgerExclusive(ctx, q, in.LedgerID)
+func closePeriod(ctx context.Context, q *db.Queries, tel *telemetry.Telemetry, tenant uuid.UUID, in CloseInput) (PeriodClose, error) {
+	lockCtx, end := tel.StartLock(ctx, telemetry.LedgerExclusive, 0)
+	found, err := lockLedgerExclusive(lockCtx, q, in.LedgerID)
+	end(err)
 	if err != nil {
 		return PeriodClose{}, err
 	}

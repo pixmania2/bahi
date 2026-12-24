@@ -16,6 +16,7 @@ import (
 
 	"github.com/pixmania2/bahi/internal/ledger"
 	"github.com/pixmania2/bahi/internal/store/db"
+	"github.com/pixmania2/bahi/internal/telemetry"
 )
 
 // Strategy names a way to keep concurrent mutations apart (ADR-0001). It is
@@ -40,6 +41,9 @@ type strategy struct {
 	// runs again. Under LockFirst a deadlock means that a code path takes its
 	// locks in the wrong order (ADR-0001). It must be seen, not retried.
 	retry bool
+	// locksBalances is true if readBalances locks the rows, so that its time
+	// is a lock wait.
+	locksBalances bool
 
 	// lockLedger is the ledger lock of a posting (step P3).
 	lockLedger func(ctx context.Context, q *db.Queries, id uuid.UUID) (bool, error)
@@ -53,10 +57,11 @@ type strategy struct {
 // the racetest tag adds the broken ones (strategy_racy.go).
 var strategies = map[Strategy]strategy{
 	LockFirst: {
-		isolation:    pgx.ReadCommitted,
-		lockLedger:   lockLedger,
-		readBalances: lockBalances,
-		moveBalances: updateBalances,
+		isolation:     pgx.ReadCommitted,
+		locksBalances: true,
+		lockLedger:    lockLedger,
+		readBalances:  lockBalances,
+		moveBalances:  updateBalances,
 	},
 	Serializable: {
 		isolation:    pgx.Serializable,
@@ -65,6 +70,26 @@ var strategies = map[Strategy]strategy{
 		readBalances: readBalances,
 		moveBalances: updateBalancesInOrder,
 	},
+}
+
+// observed returns the strategy with its lock waits recorded by tel.
+func (st strategy) observed(tel *telemetry.Telemetry) strategy {
+	lock, read := st.lockLedger, st.readBalances
+	st.lockLedger = func(ctx context.Context, q *db.Queries, id uuid.UUID) (bool, error) {
+		ctx, end := tel.StartLock(ctx, telemetry.LedgerShared, 0)
+		found, err := lock(ctx, q, id)
+		end(err)
+		return found, err
+	}
+	if st.locksBalances {
+		st.readBalances = func(ctx context.Context, q *db.Queries, ids []uuid.UUID) (map[ledger.AccountID]ledger.Balance, error) {
+			ctx, end := tel.StartLock(ctx, telemetry.Balances, len(ids))
+			balances, err := read(ctx, q, ids)
+			end(err)
+			return balances, err
+		}
+	}
+	return st
 }
 
 // strategyNames lists the known strategies for an error message.
@@ -99,7 +124,7 @@ const (
 	deadlockDetected     = "40P01"
 )
 
-// Stats counts what the retries did since the Store was created.
+// Stats counts conflicts since the Store was created.
 type Stats struct {
 	SerializationFailures int64 // attempts that ended with 40001
 	Deadlocks             int64 // attempts that ended with 40P01
@@ -109,7 +134,8 @@ type Stats struct {
 // counters is the live form of Stats. Requests raise them concurrently.
 type counters struct{ serialization, deadlock, exhausted atomic.Int64 }
 
-// Stats returns the current counts. W6-02 exports them as metrics.
+// Stats returns the current counts. The service exports its own metrics
+// (package telemetry); this is for tests.
 func (s *Store) Stats() Stats {
 	return Stats{
 		SerializationFailures: s.counters.serialization.Load(),
@@ -128,16 +154,24 @@ func (s *Store) Stats() Stats {
 // rolled back. An error that does not say so, such as a lost connection, is
 // never retried here.
 //
-// fn may run several times, so it must not change anything outside the
+// fn gets the context of the attempt, which carries its span. It may run several
+// times, so it must not change anything outside the
 // transaction that a second run would not simply overwrite.
-func (s *Store) withStrategy(ctx context.Context, tenant uuid.UUID, fn func(pgx.Tx) error) error {
+func (s *Store) withStrategy(ctx context.Context, tenant uuid.UUID, fn func(context.Context, pgx.Tx) error) error {
 	for attempt := 1; ; attempt++ {
-		err := s.inTenantTx(ctx, tenant, pgx.TxOptions{IsoLevel: s.strategy.isolation}, fn)
-		if !s.strategy.retry || !s.countConflict(err) {
+		txCtx, end := s.cfg.Telemetry.StartTx(ctx, string(s.cfg.Strategy), attempt)
+		err := s.inTenantTx(txCtx, tenant, pgx.TxOptions{IsoLevel: s.strategy.isolation},
+			func(tx pgx.Tx) error { return fn(txCtx, tx) })
+		end(err)
+		// Counted under every strategy: a deadlock under LockFirst is a bug
+		// that must be seen (ADR-0001).
+		reason, conflict := s.countConflict(ctx, err)
+		if !s.strategy.retry || !conflict {
 			return err
 		}
 		if attempt >= s.cfg.Attempts {
 			s.counters.exhausted.Add(1)
+			s.cfg.Telemetry.RetriesExhausted(ctx, string(s.cfg.Strategy))
 			return fmt.Errorf("%w (%d attempts): %w", ErrRetriesExhausted, attempt, err)
 		}
 		// Whichever comes first: the wait is over, or the client is gone.
@@ -146,24 +180,26 @@ func (s *Store) withStrategy(ctx context.Context, tenant uuid.UUID, fn func(pgx.
 		case <-ctx.Done():
 			return errors.Join(ctx.Err(), err)
 		}
+		s.cfg.Telemetry.Retried(ctx, string(s.cfg.Strategy), reason)
 	}
 }
 
-// countConflict reports whether err is a conflict, and counts it.
-func (s *Store) countConflict(err error) bool {
+// countConflict reports whether err is a conflict and which one, and counts it.
+func (s *Store) countConflict(ctx context.Context, err error) (telemetry.Reason, bool) {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) {
-		return false
+		return "", false
 	}
 	switch pgErr.Code {
 	case serializationFailure:
 		s.counters.serialization.Add(1)
+		return telemetry.Serialization, true
 	case deadlockDetected:
 		s.counters.deadlock.Add(1)
-	default:
-		return false
+		s.cfg.Telemetry.Deadlocked(ctx, string(s.cfg.Strategy))
+		return telemetry.Deadlock, true
 	}
-	return true
+	return "", false
 }
 
 // retryWait picks the wait after the given attempt. It is random so that

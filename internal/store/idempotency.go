@@ -74,13 +74,14 @@ type Failure func(error) (resp Response, ok bool)
 // Under the Serializable strategy P1 to P10 can run several times, while the
 // claim is held. Work must therefore start from its arguments each time.
 func (s *Store) mutate(ctx context.Context, m Idempotency, failure Failure,
-	work func(tx pgx.Tx) (resp Response, entryID uuid.UUID, err error),
+	work func(ctx context.Context, tx pgx.Tx) (resp Response, entryID uuid.UUID, err error),
 ) (out Response, err error) {
 	token, replay, err := s.claim(ctx, m) // P0
 	if err != nil {
 		return Response{}, err
 	}
 	if replay != nil {
+		s.cfg.Telemetry.Replayed(ctx)
 		return *replay, nil
 	}
 
@@ -93,12 +94,12 @@ func (s *Store) mutate(ctx context.Context, m Idempotency, failure Failure,
 		}
 	}()
 
-	err = s.withStrategy(ctx, m.Tenant, func(tx pgx.Tx) error { // P1, P10
+	err = s.withStrategy(ctx, m.Tenant, func(ctx context.Context, tx pgx.Tx) error { // P1, P10
 		savepoint, err := tx.Begin(ctx) // P2: Begin inside a transaction makes a savepoint
 		if err != nil {
 			return wrap("savepoint", err)
 		}
-		resp, entryID, err := work(savepoint) // P3-P8
+		resp, entryID, err := work(ctx, savepoint) // P3-P8
 		if err == nil {
 			err = wrap("release savepoint", savepoint.Commit(ctx))
 			if err != nil {
