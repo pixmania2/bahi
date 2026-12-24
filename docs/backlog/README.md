@@ -5,7 +5,7 @@ only this repository has what it needs in the issue plus `CLAUDE.md`, `docs/desi
 
 M1 covers posting, two-phase entries, reversal, period close, idempotency, tenant isolation, the outbox
 table, `bahi verify`, property/concurrency/fault tests and a two-strategy benchmark. Reconciliation, the
-relay to Redpanda and the optimistic strategy are milestone M2 (outline produced by W6-05).
+relay to Redpanda and the optimistic strategy are milestone M2 ([outline](M2-outline.md)).
 
 ## Issues
 
