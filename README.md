@@ -49,3 +49,17 @@ specs, never from the code: if the two disagree, the spec decides which one is w
 - **Read a failure:** the lines with `->` are the requests of the shortest sequence found, in order. Below them are both answers.
   rapid searches 30 seconds for it. If it is still long, look for the same failure in short sequences:
   `-rapid.steps=6 -rapid.checks=3000 -rapid.shrinktime=2m`.
+
+### Concurrency tests
+
+`tests/concurrency` runs the six scenarios of [spec W5-01](docs/specs/W5-01-concurrency-scenarios.md): many workers send
+real HTTP requests at once, then each scenario compares the answers, the journal and `bahi verify`. It fails on any
+answer the spec does not allow (a `500` always), on a deadlock counted by PostgreSQL, and on any verify violation.
+
+- **Budgets:** every push runs 64 workers for about 5 seconds per scenario. `.github/workflows/nightly.yml` runs
+  `go test ./tests/concurrency -race -count=1 -concurrency.workers=256 -concurrency.duration=2m`.
+- **Replay a failure:** a failing scenario prints its seed. `-concurrency.seed=N` sends the same requests again, but the
+  timing differs, so a race may need several runs (`-count=10 -failfast`).
+- **The controls:** `go test -tags racetest -race -count=1 ./tests/concurrency -run Control` swaps in a store that is
+  wrong on purpose (`internal/store/strategy_racy.go`) and checks that the suite sees it: an overdraft, and a deadlock.
+  Without the `racetest` tag that code is not compiled.
