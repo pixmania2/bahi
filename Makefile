@@ -25,10 +25,10 @@ SQLC         := $(CURDIR)/bin/sqlc-$(SQLC_VERSION)
 GO_VERSION := $(shell awk '/^go /{print $$2}' go.mod)
 
 .DEFAULT_GOAL := help
-.PHONY: help up dashboard down test lint vet build generate sqlc-check migrate verify demo bench
+.PHONY: help up dashboard down test lint vet build generate sqlc-check migrate verify demo bench bench-report
 
 help: ## list the targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
 
 up: ## start Postgres from PLATFORM_DIR/docker-compose.yml (default ../money-stack-platform)
 	$(COMPOSE) up -d --wait postgres
@@ -111,3 +111,10 @@ demo: build ## play the demo scenario in a new tenant (after make up and make mi
 
 bench: ## reproduce the benchmarks (placeholder)
 	@echo "make bench: not implemented yet; see W6-03" >&2; exit 1
+
+# The newest benchmark. For another one: make bench-report BENCH_DIR=docs/benchmarks/<name>
+BENCH_DIR ?= $(patsubst %/,%,$(lastword $(sort $(dir $(wildcard docs/benchmarks/*/summary.csv)))))
+
+bench-report: ## write the tables and charts of a benchmark report from its raw data (BENCH_DIR, default the newest)
+	@test -n "$(BENCH_DIR)" || { echo "make bench-report: no docs/benchmarks/*/summary.csv; run make bench first" >&2; exit 1; }
+	go run ./bench/report "$(BENCH_DIR)"
