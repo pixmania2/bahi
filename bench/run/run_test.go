@@ -87,6 +87,7 @@ func TestSummary(t *testing.T) {
 	good := &result{oneRun: oneRun{cell: cell{"lock", "w2", 64, defaultVariant}, Mode: modeOpen, Run: 1, TargetRate: 100}}
 	_, err := good.readSummary(json.RawMessage(`{
 		"entries": {"values": {"count": 950}}, "gave_up": {"values": {"count": 10}},
+		"dropped_iterations": {"values": {"count": 55}},
 		"window_start_ms": {"values": {"value": 1000}},
 		"entry_latency": {"values": {"med": 1.5, "p(99)": 9, "p(99.9)": 12.25, "max": 30}}}`), 10*time.Second)
 	if err != nil {
